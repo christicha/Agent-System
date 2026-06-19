@@ -59,6 +59,22 @@
         WHERE id = CAST(#{id} AS uuid)
     </select>
 
+    <select id="selectByIdAndUserId" resultMap="BaseResultMap">
+        SELECT
+            d.id,
+            d.kb_id,
+            d.filename,
+            d.filetype,
+            d.size,
+            d.metadata::text AS metadata,
+            d.created_at,
+            d.updated_at
+        FROM document d
+        JOIN knowledge_base kb ON kb.id = d.kb_id
+        WHERE d.id = CAST(#{id} AS uuid)
+          AND kb.user_id = CAST(#{userId} AS uuid)
+    </select>
+
     <select id="selectAll" resultMap="BaseResultMap">
         SELECT
             id,
@@ -71,6 +87,22 @@
             updated_at
         FROM document
         ORDER BY updated_at DESC
+    </select>
+
+    <select id="selectAllByUserId" resultMap="BaseResultMap">
+        SELECT
+            d.id,
+            d.kb_id,
+            d.filename,
+            d.filetype,
+            d.size,
+            d.metadata::text AS metadata,
+            d.created_at,
+            d.updated_at
+        FROM document d
+        JOIN knowledge_base kb ON kb.id = d.kb_id
+        WHERE kb.user_id = CAST(#{userId} AS uuid)
+        ORDER BY d.updated_at DESC
     </select>
 
     <select id="selectByKbId" resultMap="BaseResultMap">
@@ -88,8 +120,33 @@
         ORDER BY updated_at DESC
     </select>
 
+    <select id="selectByKbIdAndUserId" resultMap="BaseResultMap">
+        SELECT
+            d.id,
+            d.kb_id,
+            d.filename,
+            d.filetype,
+            d.size,
+            d.metadata::text AS metadata,
+            d.created_at,
+            d.updated_at
+        FROM document d
+        JOIN knowledge_base kb ON kb.id = d.kb_id
+        WHERE d.kb_id = CAST(#{kbId} AS uuid)
+          AND kb.user_id = CAST(#{userId} AS uuid)
+        ORDER BY d.updated_at DESC
+    </select>
+
     <delete id="deleteById">
         DELETE FROM document WHERE id = CAST(#{id} AS uuid)
+    </delete>
+
+    <delete id="deleteByIdAndUserId">
+        DELETE FROM document d
+        USING knowledge_base kb
+        WHERE d.id = CAST(#{id} AS uuid)
+          AND kb.id = d.kb_id
+          AND kb.user_id = CAST(#{userId} AS uuid)
     </delete>
 
     <update id="updateById" parameterType="com.kama.jchatmind.model.entity.Document">
@@ -113,5 +170,31 @@
             updated_at = NOW()
         </set>
         WHERE id = CAST(#{id} AS uuid)
+    </update>
+
+    <update id="updateByIdAndUserId">
+        UPDATE document d
+        <set>
+            <if test="document.kbId != null">
+                kb_id = CAST(#{document.kbId} AS uuid),
+            </if>
+            <if test="document.filename != null">
+                filename = #{document.filename},
+            </if>
+            <if test="document.filetype != null">
+                filetype = #{document.filetype},
+            </if>
+            <if test="document.size != null">
+                size = #{document.size},
+            </if>
+            <if test="document.metadata != null">
+                metadata = CAST(#{document.metadata} AS jsonb),
+            </if>
+            updated_at = NOW()
+        </set>
+        FROM knowledge_base kb
+        WHERE d.id = CAST(#{document.id} AS uuid)
+          AND kb.id = d.kb_id
+          AND kb.user_id = CAST(#{userId} AS uuid)
     </update>
 </mapper>

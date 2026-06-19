@@ -3,15 +3,21 @@ import { Sender } from "@ant-design/x";
 
 interface AgentChatInputProps {
   onSend: (message: string) => void;
+  loading?: boolean;
 }
 
-const AgentChatInput: React.FC<AgentChatInputProps> = ({ onSend }) => {
+const AgentChatInput: React.FC<AgentChatInputProps> = ({ onSend, loading = false }) => {
   const [message, setMessage] = useState("");
 
   return (
     <Sender
+      loading={loading}
       onSubmit={() => {
-        onSend(message.trim());
+        const trimmedMessage = message.trim();
+        if (!trimmedMessage) {
+          return;
+        }
+        onSend(trimmedMessage);
         setMessage("");
       }}
       placeholder="输入消息..."

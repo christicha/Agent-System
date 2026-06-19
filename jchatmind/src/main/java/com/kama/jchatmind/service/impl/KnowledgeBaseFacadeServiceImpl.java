@@ -1,6 +1,7 @@
 package com.kama.jchatmind.service.impl;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.kama.jchatmind.auth.CurrentUser;
 import com.kama.jchatmind.converter.KnowledgeBaseConverter;
 import com.kama.jchatmind.exception.BizException;
 import com.kama.jchatmind.mapper.KnowledgeBaseMapper;
@@ -25,15 +26,15 @@ public class KnowledgeBaseFacadeServiceImpl implements KnowledgeBaseFacadeServic
 
     private final KnowledgeBaseMapper knowledgeBaseMapper;
     private final KnowledgeBaseConverter knowledgeBaseConverter;
+    private final CurrentUser currentUser;
 
     @Override
     public GetKnowledgeBasesResponse getKnowledgeBases() {
-        List<KnowledgeBase> knowledgeBases = knowledgeBaseMapper.selectAll();
+        List<KnowledgeBase> knowledgeBases = knowledgeBaseMapper.selectAllByUserId(requireCurrentUserId());
         List<KnowledgeBaseVO> result = new ArrayList<>();
         for (KnowledgeBase knowledgeBase : knowledgeBases) {
             try {
-                KnowledgeBaseVO vo = knowledgeBaseConverter.toVO(knowledgeBase);
-                result.add(vo);
+                result.add(knowledgeBaseConverter.toVO(knowledgeBase));
             } catch (JsonProcessingException e) {
                 throw new RuntimeException(e);
             }
@@ -46,75 +47,73 @@ public class KnowledgeBaseFacadeServiceImpl implements KnowledgeBaseFacadeServic
     @Override
     public CreateKnowledgeBaseResponse createKnowledgeBase(CreateKnowledgeBaseRequest request) {
         try {
-            // 将 CreateKnowledgeBaseRequest 转换为 KnowledgeBaseDTO
             KnowledgeBaseDTO knowledgeBaseDTO = knowledgeBaseConverter.toDTO(request);
-            
-            // 将 KnowledgeBaseDTO 转换为 KnowledgeBase 实体
             KnowledgeBase knowledgeBase = knowledgeBaseConverter.toEntity(knowledgeBaseDTO);
-            
-            // 设置创建时间和更新时间
+            knowledgeBase.setUserId(requireCurrentUserId());
+
             LocalDateTime now = LocalDateTime.now();
             knowledgeBase.setCreatedAt(now);
             knowledgeBase.setUpdatedAt(now);
-            
-            // 插入数据库，ID 由数据库自动生成
+
             int result = knowledgeBaseMapper.insert(knowledgeBase);
             if (result <= 0) {
-                throw new BizException("创建知识库失败");
+                throw new BizException("Failed to create knowledge base");
             }
-            
-            // 返回生成的 knowledgeBaseId
+
             return CreateKnowledgeBaseResponse.builder()
                     .knowledgeBaseId(knowledgeBase.getId())
                     .build();
         } catch (JsonProcessingException e) {
-            throw new BizException("创建知识库时发生序列化错误: " + e.getMessage());
+            throw new BizException("Failed to serialize knowledge base: " + e.getMessage());
         }
     }
 
     @Override
     public void deleteKnowledgeBase(String knowledgeBaseId) {
-        KnowledgeBase knowledgeBase = knowledgeBaseMapper.selectById(knowledgeBaseId);
+        String userId = requireCurrentUserId();
+        KnowledgeBase knowledgeBase = knowledgeBaseMapper.selectByIdAndUserId(knowledgeBaseId, userId);
         if (knowledgeBase == null) {
-            throw new BizException("知识库不存在: " + knowledgeBaseId);
+            throw new BizException("Knowledge base does not exist or is not accessible: " + knowledgeBaseId);
         }
-        
-        int result = knowledgeBaseMapper.deleteById(knowledgeBaseId);
+
+        int result = knowledgeBaseMapper.deleteByIdAndUserId(knowledgeBaseId, userId);
         if (result <= 0) {
-            throw new BizException("删除知识库失败");
+            throw new BizException("Failed to delete knowledge base");
         }
     }
 
     @Override
     public void updateKnowledgeBase(String knowledgeBaseId, UpdateKnowledgeBaseRequest request) {
         try {
-            // 查询现有的知识库
-            KnowledgeBase existingKnowledgeBase = knowledgeBaseMapper.selectById(knowledgeBaseId);
+            String userId = requireCurrentUserId();
+            KnowledgeBase existingKnowledgeBase = knowledgeBaseMapper.selectByIdAndUserId(knowledgeBaseId, userId);
             if (existingKnowledgeBase == null) {
-                throw new BizException("知识库不存在: " + knowledgeBaseId);
+                throw new BizException("Knowledge base does not exist or is not accessible: " + knowledgeBaseId);
             }
-            
-            // 将现有 KnowledgeBase 转换为 KnowledgeBaseDTO
+
             KnowledgeBaseDTO knowledgeBaseDTO = knowledgeBaseConverter.toDTO(existingKnowledgeBase);
-            
-            // 使用 UpdateKnowledgeBaseRequest 更新 KnowledgeBaseDTO
             knowledgeBaseConverter.updateDTOFromRequest(knowledgeBaseDTO, request);
-            
-            // 将更新后的 KnowledgeBaseDTO 转换回 KnowledgeBase 实体
             KnowledgeBase updatedKnowledgeBase = knowledgeBaseConverter.toEntity(knowledgeBaseDTO);
-            
-            // 保留原有的 ID 和创建时间
+
             updatedKnowledgeBase.setId(existingKnowledgeBase.getId());
+            updatedKnowledgeBase.setUserId(existingKnowledgeBase.getUserId());
             updatedKnowledgeBase.setCreatedAt(existingKnowledgeBase.getCreatedAt());
             updatedKnowledgeBase.setUpdatedAt(LocalDateTime.now());
-            
-            // 更新数据库
-            int result = knowledgeBaseMapper.updateById(updatedKnowledgeBase);
+
+            int result = knowledgeBaseMapper.updateByIdAndUserId(updatedKnowledgeBase, userId);
             if (result <= 0) {
-                throw new BizException("更新知识库失败");
+                throw new BizException("Failed to update knowledge base");
             }
         } catch (JsonProcessingException e) {
-            throw new BizException("更新知识库时发生序列化错误: " + e.getMessage());
+            throw new BizException("Failed to serialize knowledge base update: " + e.getMessage());
         }
+    }
+
+    private String requireCurrentUserId() {
+        String userId = currentUser.getUserId();
+        if (userId == null || userId.isBlank()) {
+            throw new BizException("User is not logged in");
+        }
+        return userId;
     }
 }

@@ -1,6 +1,7 @@
 package com.kama.jchatmind.agent.tools;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -11,11 +12,10 @@ import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-//@Component 禁用文件系统相关工具
 @Slf4j
+@Component
 public class FileSystemTools implements Tool {
 
-    // 允许访问的基础目录，防止路径遍历攻击
     private static final String BASE_DIRECTORY = System.getProperty("user.dir");
 
     @Override
@@ -25,7 +25,7 @@ public class FileSystemTools implements Tool {
 
     @Override
     public String getDescription() {
-        return "提供文件系统操作的工具，包括读取文件、写入文件、列出目录等功能";
+        return "File system operations with post-operation validation.";
     }
 
     @Override
@@ -33,309 +33,186 @@ public class FileSystemTools implements Tool {
         return ToolType.OPTIONAL;
     }
 
-    /**
-     * 读取文件内容
-     *
-     * @param filePath 文件路径（相对于工作目录）
-     * @return 文件内容
-     */
+    @Override
+    public String getFeedbackValidationStrategy() {
+        return "Resolve paths inside the working directory and verify the filesystem state after each read/write/delete operation.";
+    }
+
     @org.springframework.ai.tool.annotation.Tool(
             name = "readFile",
-            description = "读取指定文件的内容。参数：filePath - 文件路径（相对于工作目录）"
+            description = "Read a file under the working directory."
     )
-    public String readFile(String filePath) {
+    public ToolResult<String> readFile(String filePath) {
         try {
             Path path = validateAndResolvePath(filePath);
-
             if (!Files.exists(path)) {
-                return "错误：文件不存在 - " + filePath;
+                return ToolResult.failure("File does not exist: " + filePath, true,
+                        "Ask the user for an existing file path.");
             }
-
             if (!Files.isRegularFile(path)) {
-                return "错误：路径不是文件 - " + filePath;
+                return ToolResult.failure("Path is not a regular file: " + filePath, true,
+                        "Ask the user for a regular file path.");
             }
-
             String content = Files.readString(path);
-            log.info("成功读取文件: {}", filePath);
-            return "文件内容:\n" + content;
-
-        } catch (SecurityException e) {
-            log.error("安全错误：{}", e.getMessage());
-            return "错误：访问被拒绝 - " + e.getMessage();
-        } catch (IOException e) {
-            log.error("读取文件失败: {}", filePath, e);
-            return "错误：读取文件失败 - " + e.getMessage();
+            return validateFeedback(ToolResult.success(content, "File exists and content was read successfully."));
         } catch (Exception e) {
-            log.error("未知错误: {}", e.getMessage(), e);
-            return "错误：操作失败 - " + e.getMessage();
+            log.error("Read file failed: {}", filePath, e);
+            return ToolResult.failure("Read file failed: " + e.getMessage(), true,
+                    "Check the file path and retry.");
         }
     }
 
-    /**
-     * 写入文件内容
-     *
-     * @param filePath 文件路径（相对于工作目录）
-     * @param content  要写入的内容
-     * @return 操作结果
-     */
     @org.springframework.ai.tool.annotation.Tool(
             name = "writeFile",
-            description = "将内容写入指定文件。如果文件不存在则创建，如果文件存在则覆盖。参数：filePath - 文件路径（相对于工作目录），content - 要写入的内容"
+            description = "Write content to a file under the working directory."
     )
-    public String writeFile(String filePath, String content) {
+    public ToolResult<String> writeFile(String filePath, String content) {
         try {
             Path path = validateAndResolvePath(filePath);
-
-            // 确保父目录存在
             Path parent = path.getParent();
             if (parent != null && !Files.exists(parent)) {
                 Files.createDirectories(parent);
-                log.info("创建目录: {}", parent);
             }
-
             Files.writeString(path, content, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
-            log.info("成功写入文件: {}", filePath);
-            return "成功写入文件: " + filePath;
-
-        } catch (SecurityException e) {
-            log.error("安全错误：{}", e.getMessage());
-            return "错误：访问被拒绝 - " + e.getMessage();
-        } catch (IOException e) {
-            log.error("写入文件失败: {}", filePath, e);
-            return "错误：写入文件失败 - " + e.getMessage();
+            if (!Files.exists(path) || !Files.readString(path).equals(content)) {
+                return ToolResult.failure("Write verification failed: " + filePath, true,
+                        "Retry writing the file and verify content after writing.");
+            }
+            return validateFeedback(ToolResult.success("File written: " + filePath,
+                    "File exists and content matches the requested write."));
         } catch (Exception e) {
-            log.error("未知错误: {}", e.getMessage(), e);
-            return "错误：操作失败 - " + e.getMessage();
+            log.error("Write file failed: {}", filePath, e);
+            return ToolResult.failure("Write file failed: " + e.getMessage(), true,
+                    "Check the path and write permission, then retry.");
         }
     }
 
-    /**
-     * 追加内容到文件
-     *
-     * @param filePath 文件路径（相对于工作目录）
-     * @param content  要追加的内容
-     * @return 操作结果
-     */
     @org.springframework.ai.tool.annotation.Tool(
             name = "appendToFile",
-            description = "将内容追加到指定文件的末尾。如果文件不存在则创建。参数：filePath - 文件路径（相对于工作目录），content - 要追加的内容"
+            description = "Append content to a file under the working directory."
     )
-    public String appendToFile(String filePath, String content) {
+    public ToolResult<String> appendToFile(String filePath, String content) {
         try {
             Path path = validateAndResolvePath(filePath);
-
-            // 确保父目录存在
             Path parent = path.getParent();
             if (parent != null && !Files.exists(parent)) {
                 Files.createDirectories(parent);
-                log.info("创建目录: {}", parent);
             }
-
             Files.writeString(path, content, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-            log.info("成功追加内容到文件: {}", filePath);
-            return "成功追加内容到文件: " + filePath;
-
-        } catch (SecurityException e) {
-            log.error("安全错误：{}", e.getMessage());
-            return "错误：访问被拒绝 - " + e.getMessage();
-        } catch (IOException e) {
-            log.error("追加内容到文件失败: {}", filePath, e);
-            return "错误：追加内容失败 - " + e.getMessage();
+            String current = Files.readString(path);
+            if (!current.endsWith(content)) {
+                return ToolResult.failure("Append verification failed: " + filePath, true,
+                        "Retry appending and verify the target file content.");
+            }
+            return validateFeedback(ToolResult.success("Content appended: " + filePath,
+                    "File exists and appended content is present."));
         } catch (Exception e) {
-            log.error("未知错误: {}", e.getMessage(), e);
-            return "错误：操作失败 - " + e.getMessage();
+            log.error("Append file failed: {}", filePath, e);
+            return ToolResult.failure("Append file failed: " + e.getMessage(), true,
+                    "Check the path and write permission, then retry.");
         }
     }
 
-    /**
-     * 列出目录中的文件和子目录
-     *
-     * @param directoryPath 目录路径（相对于工作目录），如果为空则列出当前目录
-     * @return 目录内容列表
-     */
     @org.springframework.ai.tool.annotation.Tool(
             name = "listFiles",
-            description = "列出指定目录中的文件和子目录。参数：directoryPath - 目录路径（相对于工作目录），如果为空则列出当前目录"
+            description = "List files under a directory in the working directory."
     )
-    public String listFiles(String directoryPath) {
+    public ToolResult<String> listFiles(String directoryPath) {
         try {
-            Path path;
-            if (directoryPath == null || directoryPath.trim().isEmpty()) {
-                path = Paths.get(BASE_DIRECTORY);
-            } else {
-                path = validateAndResolvePath(directoryPath);
-            }
-
+            Path path = directoryPath == null || directoryPath.isBlank()
+                    ? Paths.get(BASE_DIRECTORY).toAbsolutePath().normalize()
+                    : validateAndResolvePath(directoryPath);
             if (!Files.exists(path)) {
-                return "错误：目录不存在 - " + directoryPath;
+                return ToolResult.failure("Directory does not exist: " + directoryPath, true,
+                        "Ask the user for an existing directory path.");
             }
-
             if (!Files.isDirectory(path)) {
-                return "错误：路径不是目录 - " + directoryPath;
+                return ToolResult.failure("Path is not a directory: " + directoryPath, true,
+                        "Ask the user for a directory path.");
             }
-
-            List<String> items = Files.list(path)
-                    .map(p -> {
-                        String name = p.getFileName().toString();
-                        if (Files.isDirectory(p)) {
-                            return "[DIR] " + name;
-                        } else {
-                            try {
-                                long size = Files.size(p);
-                                return "[FILE] " + name + " (" + formatFileSize(size) + ")";
-                            } catch (IOException e) {
-                                return "[FILE] " + name;
-                            }
-                        }
-                    })
-                    .sorted()
-                    .collect(Collectors.toList());
-
-            if (items.isEmpty()) {
-                return "目录为空: " + directoryPath;
+            try (Stream<Path> stream = Files.list(path)) {
+                List<String> items = stream
+                        .map(p -> Files.isDirectory(p) ? "[DIR] " + p.getFileName() : "[FILE] " + p.getFileName())
+                        .sorted()
+                        .collect(Collectors.toList());
+                return validateFeedback(ToolResult.success(String.join("\n", items),
+                        "Directory exists and listing completed."));
             }
-
-            log.info("成功列出目录内容: {}", directoryPath);
-            return "目录内容 (" + directoryPath + "):\n" + String.join("\n", items);
-
-        } catch (SecurityException e) {
-            log.error("安全错误：{}", e.getMessage());
-            return "错误：访问被拒绝 - " + e.getMessage();
-        } catch (IOException e) {
-            log.error("列出目录失败: {}", directoryPath, e);
-            return "错误：列出目录失败 - " + e.getMessage();
         } catch (Exception e) {
-            log.error("未知错误: {}", e.getMessage(), e);
-            return "错误：操作失败 - " + e.getMessage();
+            log.error("List files failed: {}", directoryPath, e);
+            return ToolResult.failure("List files failed: " + e.getMessage(), true,
+                    "Check the directory path and retry.");
         }
     }
 
-    /**
-     * 删除文件或目录
-     *
-     * @param path 文件或目录路径（相对于工作目录）
-     * @return 操作结果
-     */
     @org.springframework.ai.tool.annotation.Tool(
             name = "deleteFile",
-            description = "删除指定的文件或目录。参数：path - 文件或目录路径（相对于工作目录）"
+            description = "Delete a file or directory under the working directory."
     )
-    public String deleteFile(String path) {
+    public ToolResult<String> deleteFile(String path) {
         try {
             Path filePath = validateAndResolvePath(path);
-
             if (!Files.exists(filePath)) {
-                return "错误：文件或目录不存在 - " + path;
+                return ToolResult.failure("Path does not exist: " + path, true,
+                        "Ask the user for an existing path.");
             }
-
             if (Files.isDirectory(filePath)) {
-                // 递归删除目录
                 try (Stream<Path> paths = Files.walk(filePath)) {
-                    paths.sorted((a, b) -> b.compareTo(a)) // 先删除文件，再删除目录
-                            .forEach(p -> {
-                                try {
-                                    Files.delete(p);
-                                } catch (IOException e) {
-                                    log.warn("删除失败: {}", p, e);
-                                }
-                            });
+                    paths.sorted((a, b) -> b.compareTo(a)).forEach(this::deletePath);
                 }
-                log.info("成功删除目录: {}", path);
-                return "成功删除目录: " + path;
             } else {
                 Files.delete(filePath);
-                log.info("成功删除文件: {}", path);
-                return "成功删除文件: " + path;
             }
-
-        } catch (SecurityException e) {
-            log.error("安全错误：{}", e.getMessage());
-            return "错误：访问被拒绝 - " + e.getMessage();
-        } catch (IOException e) {
-            log.error("删除文件失败: {}", path, e);
-            return "错误：删除失败 - " + e.getMessage();
+            if (Files.exists(filePath)) {
+                return ToolResult.failure("Delete verification failed: " + path, true,
+                        "Retry deletion or check file permissions.");
+            }
+            return validateFeedback(ToolResult.success("Deleted: " + path, "Path no longer exists after deletion."));
         } catch (Exception e) {
-            log.error("未知错误: {}", e.getMessage(), e);
-            return "错误：操作失败 - " + e.getMessage();
+            log.error("Delete failed: {}", path, e);
+            return ToolResult.failure("Delete failed: " + e.getMessage(), true,
+                    "Check the path and permission, then retry.");
         }
     }
 
-    /**
-     * 创建目录
-     *
-     * @param directoryPath 目录路径（相对于工作目录）
-     * @return 操作结果
-     */
     @org.springframework.ai.tool.annotation.Tool(
             name = "createDirectory",
-            description = "创建指定目录，如果父目录不存在则一并创建。参数：directoryPath - 目录路径（相对于工作目录）"
+            description = "Create a directory under the working directory."
     )
-    public String createDirectory(String directoryPath) {
+    public ToolResult<String> createDirectory(String directoryPath) {
         try {
             Path path = validateAndResolvePath(directoryPath);
-
-            if (Files.exists(path)) {
-                if (Files.isDirectory(path)) {
-                    return "目录已存在: " + directoryPath;
-                } else {
-                    return "错误：路径已存在但不是目录 - " + directoryPath;
-                }
-            }
-
             Files.createDirectories(path);
-            log.info("成功创建目录: {}", directoryPath);
-            return "成功创建目录: " + directoryPath;
-
-        } catch (SecurityException e) {
-            log.error("安全错误：{}", e.getMessage());
-            return "错误：访问被拒绝 - " + e.getMessage();
-        } catch (IOException e) {
-            log.error("创建目录失败: {}", directoryPath, e);
-            return "错误：创建目录失败 - " + e.getMessage();
+            if (!Files.isDirectory(path)) {
+                return ToolResult.failure("Directory verification failed: " + directoryPath, true,
+                        "Retry creating the directory and verify the parent path.");
+            }
+            return validateFeedback(ToolResult.success("Directory ready: " + directoryPath,
+                    "Directory exists after creation."));
         } catch (Exception e) {
-            log.error("未知错误: {}", e.getMessage(), e);
-            return "错误：操作失败 - " + e.getMessage();
+            log.error("Create directory failed: {}", directoryPath, e);
+            return ToolResult.failure("Create directory failed: " + e.getMessage(), true,
+                    "Check the path and permission, then retry.");
         }
     }
 
-    /**
-     * 验证路径并解析为绝对路径，防止路径遍历攻击
-     *
-     * @param filePath 文件路径
-     * @return 解析后的绝对路径
-     * @throws SecurityException 如果路径不安全
-     */
-    private Path validateAndResolvePath(String filePath) throws SecurityException {
-        if (filePath == null || filePath.trim().isEmpty()) {
-            throw new IllegalArgumentException("文件路径不能为空");
+    private void deletePath(Path path) {
+        try {
+            Files.delete(path);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
         }
+    }
 
+    private Path validateAndResolvePath(String filePath) {
+        if (filePath == null || filePath.trim().isEmpty()) {
+            throw new IllegalArgumentException("File path cannot be empty");
+        }
         Path basePath = Paths.get(BASE_DIRECTORY).toAbsolutePath().normalize();
         Path resolvedPath = basePath.resolve(filePath).toAbsolutePath().normalize();
-
-        // 检查解析后的路径是否在基础目录内
         if (!resolvedPath.startsWith(basePath)) {
-            throw new SecurityException("路径遍历攻击被阻止: " + filePath);
+            throw new SecurityException("Path traversal is not allowed: " + filePath);
         }
-
         return resolvedPath;
-    }
-
-    /**
-     * 格式化文件大小
-     *
-     * @param size 文件大小（字节）
-     * @return 格式化后的文件大小字符串
-     */
-    private String formatFileSize(long size) {
-        if (size < 1024) {
-            return size + " B";
-        } else if (size < 1024 * 1024) {
-            return String.format("%.2f KB", size / 1024.0);
-        } else if (size < 1024 * 1024 * 1024) {
-            return String.format("%.2f MB", size / (1024.0 * 1024.0));
-        } else {
-            return String.format("%.2f GB", size / (1024.0 * 1024.0 * 1024.0));
-        }
     }
 }

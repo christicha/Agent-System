@@ -12,4 +12,7 @@ public class ChatMessageVO {
     private ChatMessageDTO.RoleType role;
     private String content;
     private ChatMessageDTO.MetaData metadata;
+    private String turnId;
+    private ChatMessageDTO.MessageType messageType;
+    private Boolean includeInContext;
 }

@@ -2,8 +2,7 @@ package com.kama.jchatmind.agent.tools;
 
 import org.springframework.stereotype.Component;
 
-// 注释 @Component 注解，暂不将 DirectAnswerTool 注册为 Spring Bean
-// @Component
+@Component
 public class DirectAnswerTool implements Tool {
 
     @Override
@@ -13,7 +12,7 @@ public class DirectAnswerTool implements Tool {
 
     @Override
     public String getDescription() {
-        return "当用户的请求不需要执行操作时调用此工具，用以直接返回自然语言回答。";
+        return "Answer directly when no external action is needed.";
     }
 
     @Override
@@ -21,9 +20,19 @@ public class DirectAnswerTool implements Tool {
         return ToolType.FIXED;
     }
 
+    @Override
+    public String getFeedbackValidationStrategy() {
+        return "Return a direct-answer signal only when no external tool action is required.";
+    }
+
     @org.springframework.ai.tool.annotation.Tool(
             name = "directAnswer",
-            description = "用于直接回答用户问题，适用于无需生成任务计划或调用其他工具的场景。"
+            description = "Use this when the assistant can answer directly without external tool actions."
     )
-    public void directAnswer() {}
+    public ToolResult<String> directAnswer() {
+        return validateFeedback(ToolResult.success(
+                "Answer directly without calling external tools.",
+                "Direct-answer decision produced."
+        ));
+    }
 }

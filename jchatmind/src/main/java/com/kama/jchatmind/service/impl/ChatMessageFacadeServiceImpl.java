@@ -1,12 +1,15 @@
 package com.kama.jchatmind.service.impl;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.kama.jchatmind.auth.CurrentUser;
 import com.kama.jchatmind.converter.ChatMessageConverter;
 import com.kama.jchatmind.event.ChatEvent;
 import com.kama.jchatmind.exception.BizException;
 import com.kama.jchatmind.mapper.ChatMessageMapper;
+import com.kama.jchatmind.mapper.ChatSessionMapper;
 import com.kama.jchatmind.model.dto.ChatMessageDTO;
 import com.kama.jchatmind.model.entity.ChatMessage;
+import com.kama.jchatmind.model.entity.ChatSession;
 import com.kama.jchatmind.model.request.CreateChatMessageRequest;
 import com.kama.jchatmind.model.request.UpdateChatMessageRequest;
 import com.kama.jchatmind.model.response.CreateChatMessageResponse;
@@ -20,18 +23,23 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 @Service
 @AllArgsConstructor
 public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
 
     private final ChatMessageMapper chatMessageMapper;
+    private final ChatSessionMapper chatSessionMapper;
     private final ChatMessageConverter chatMessageConverter;
     private final ApplicationEventPublisher publisher;
+    private final CurrentUser currentUser;
 
     @Override
     public GetChatMessagesResponse getChatMessagesBySessionId(String sessionId) {
-        List<ChatMessage> chatMessages = chatMessageMapper.selectBySessionId(sessionId);
+        String userId = requireCurrentUserId();
+        validateSessionBelongsToCurrentUser(sessionId, userId);
+        List<ChatMessage> chatMessages = chatMessageMapper.selectBySessionIdAndUserId(sessionId, userId);
         List<ChatMessageVO> result = new ArrayList<>();
 
         for (ChatMessage chatMessage : chatMessages) {
@@ -65,12 +73,23 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
 
     @Override
     public CreateChatMessageResponse createChatMessage(CreateChatMessageRequest request) {
-        ChatMessage chatMessage = doCreateChatMessage(request);
+        String userId = requireCurrentUserId();
+        ChatSession chatSession = validateSessionBelongsToCurrentUser(request.getSessionId(), userId);
+        if (request.getAgentId() != null && !request.getAgentId().equals(chatSession.getAgentId())) {
+            throw new BizException("Agent does not match session or is not accessible: " + request.getAgentId());
+        }
+        String turnId = UUID.randomUUID().toString();
+        ChatMessageDTO userMessage = chatMessageConverter.toDTO(request);
+        userMessage.setTurnId(turnId);
+        userMessage.setMessageType(ChatMessageDTO.MessageType.USER_INPUT);
+        userMessage.setIncludeInContext(true);
+        ChatMessage chatMessage = doCreateChatMessage(userMessage);
         // 发布聊天通知事件
         publisher.publishEvent(new ChatEvent(
-                        request.getAgentId(),
+                        chatSession.getAgentId(),
                         chatMessage.getSessionId(),
-                        chatMessage.getContent()
+                        chatMessage.getContent(),
+                        turnId
                 )
         );
         // 返回生成的 chatMessageId
@@ -105,8 +124,10 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
 
     private ChatMessage doCreateChatMessage(ChatMessageDTO chatMessageDTO) {
         try {
+            normalizeContextMetadata(chatMessageDTO);
             // 将 ChatMessageDTO 转换为 ChatMessage 实体
             ChatMessage chatMessage = chatMessageConverter.toEntity(chatMessageDTO);
+            chatMessage.setId(UUID.randomUUID().toString());
 
             // 设置创建时间和更新时间
             LocalDateTime now = LocalDateTime.now();
@@ -117,16 +138,46 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
             if (result <= 0) {
                 throw new BizException("创建聊天消息失败");
             }
+            if (chatMessageMapper.selectById(chatMessage.getId()) == null) {
+                throw new BizException("Chat message insert was not persisted: " + chatMessage.getId());
+            }
             return chatMessage;
         } catch (JsonProcessingException e) {
             throw new BizException("创建聊天消息时发生序列化错误: " + e.getMessage());
         }
     }
 
+    private void normalizeContextMetadata(ChatMessageDTO message) {
+        if (message.getTurnId() == null || message.getTurnId().isBlank()) {
+            message.setTurnId(UUID.randomUUID().toString());
+        }
+        if (message.getMessageType() == null) {
+            boolean hasToolCalls = message.getMetadata() != null
+                    && message.getMetadata().getToolCalls() != null
+                    && !message.getMetadata().getToolCalls().isEmpty();
+            ChatMessageDTO.MessageType inferredType = switch (message.getRole()) {
+                case USER -> ChatMessageDTO.MessageType.USER_INPUT;
+                case TOOL -> ChatMessageDTO.MessageType.TOOL_RESULT;
+                case SYSTEM -> ChatMessageDTO.MessageType.SYSTEM_MESSAGE;
+                case ASSISTANT -> hasToolCalls
+                        ? ChatMessageDTO.MessageType.TOOL_CALL
+                        : ChatMessageDTO.MessageType.FINAL_ANSWER;
+            };
+            message.setMessageType(inferredType);
+        }
+        if (message.getIncludeInContext() == null) {
+            message.setIncludeInContext(
+                    message.getMessageType() == ChatMessageDTO.MessageType.USER_INPUT
+                            || message.getMessageType() == ChatMessageDTO.MessageType.FINAL_ANSWER
+            );
+        }
+    }
+
     @Override
     public CreateChatMessageResponse appendChatMessage(String chatMessageId, String appendContent) {
         // 查询现有的聊天消息
-        ChatMessage existingChatMessage = chatMessageMapper.selectById(chatMessageId);
+        String userId = requireCurrentUserId();
+        ChatMessage existingChatMessage = chatMessageMapper.selectByIdAndUserId(chatMessageId, userId);
         if (existingChatMessage == null) {
             throw new BizException("聊天消息不存在: " + chatMessageId);
         }
@@ -144,12 +195,15 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
                 .role(existingChatMessage.getRole())
                 .content(updatedContent)
                 .metadata(existingChatMessage.getMetadata())
+                .turnId(existingChatMessage.getTurnId())
+                .messageType(existingChatMessage.getMessageType())
+                .includeInContext(existingChatMessage.getIncludeInContext())
                 .createdAt(existingChatMessage.getCreatedAt())
                 .updatedAt(LocalDateTime.now())
                 .build();
 
         // 更新数据库
-        int result = chatMessageMapper.updateById(updatedChatMessage);
+        int result = chatMessageMapper.updateByIdAndUserId(updatedChatMessage, userId);
         if (result <= 0) {
             throw new BizException("追加聊天消息内容失败");
         }
@@ -162,12 +216,13 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
 
     @Override
     public void deleteChatMessage(String chatMessageId) {
-        ChatMessage chatMessage = chatMessageMapper.selectById(chatMessageId);
+        String userId = requireCurrentUserId();
+        ChatMessage chatMessage = chatMessageMapper.selectByIdAndUserId(chatMessageId, userId);
         if (chatMessage == null) {
             throw new BizException("聊天消息不存在: " + chatMessageId);
         }
 
-        int result = chatMessageMapper.deleteById(chatMessageId);
+        int result = chatMessageMapper.deleteByIdAndUserId(chatMessageId, userId);
         if (result <= 0) {
             throw new BizException("删除聊天消息失败");
         }
@@ -177,7 +232,8 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
     public void updateChatMessage(String chatMessageId, UpdateChatMessageRequest request) {
         try {
             // 查询现有的聊天消息
-            ChatMessage existingChatMessage = chatMessageMapper.selectById(chatMessageId);
+            String userId = requireCurrentUserId();
+            ChatMessage existingChatMessage = chatMessageMapper.selectByIdAndUserId(chatMessageId, userId);
             if (existingChatMessage == null) {
                 throw new BizException("聊天消息不存在: " + chatMessageId);
             }
@@ -199,13 +255,32 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
             updatedChatMessage.setUpdatedAt(LocalDateTime.now());
 
             // 更新数据库
-            int result = chatMessageMapper.updateById(updatedChatMessage);
+            int result = chatMessageMapper.updateByIdAndUserId(updatedChatMessage, userId);
             if (result <= 0) {
                 throw new BizException("更新聊天消息失败");
             }
         } catch (JsonProcessingException e) {
             throw new BizException("更新聊天消息时发生序列化错误: " + e.getMessage());
         }
+    }
+
+    private ChatSession validateSessionBelongsToCurrentUser(String sessionId, String userId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            throw new BizException("Session cannot be empty");
+        }
+        ChatSession chatSession = chatSessionMapper.selectByIdAndUserId(sessionId, userId);
+        if (chatSession == null) {
+            throw new BizException("Session does not exist or is not accessible: " + sessionId);
+        }
+        return chatSession;
+    }
+
+    private String requireCurrentUserId() {
+        String userId = currentUser.getUserId();
+        if (userId == null || userId.isBlank()) {
+            throw new BizException("User is not logged in");
+        }
+        return userId;
     }
 }
 

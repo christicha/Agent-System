@@ -1,6 +1,5 @@
 package com.kama.jchatmind.model.vo;
 
-import com.kama.jchatmind.model.dto.AgentDTO;
 import lombok.Builder;
 import lombok.Data;
 
@@ -17,11 +16,11 @@ public class AgentVO {
 
     private String systemPrompt;
 
-    private AgentDTO.ModelType model;
+    private String model;
 
     private List<String> allowedTools;
 
     private List<String> allowedKbs;
 
-    private AgentDTO.ChatOptions chatOptions;
+    private com.kama.jchatmind.model.dto.AgentDTO.ChatOptions chatOptions;
 }

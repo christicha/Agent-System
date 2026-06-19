@@ -1,6 +1,7 @@
 package com.kama.jchatmind.agent.tools.test;
 
 import com.kama.jchatmind.agent.tools.Tool;
+import com.kama.jchatmind.agent.tools.ToolResult;
 import com.kama.jchatmind.agent.tools.ToolType;
 import org.springframework.stereotype.Component;
 
@@ -13,7 +14,7 @@ public class CityTool implements Tool {
 
     @Override
     public String getDescription() {
-        return "获取当前的城市";
+        return "Get current city.";
     }
 
     @Override
@@ -21,8 +22,13 @@ public class CityTool implements Tool {
         return ToolType.FIXED;
     }
 
-    @org.springframework.ai.tool.annotation.Tool(name = "getCity", description = "获取当前的城市")
-    public String getCity() {
-        return "深圳";
+    @Override
+    public String getFeedbackValidationStrategy() {
+        return "Verify that the returned city text is present.";
+    }
+
+    @org.springframework.ai.tool.annotation.Tool(name = "getCity", description = "获取当前城市")
+    public ToolResult<String> getCity() {
+        return validateFeedback(ToolResult.success("深圳", "City value is non-empty."));
     }
 }

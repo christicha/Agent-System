@@ -1,40 +1,52 @@
 package com.kama.jchatmind.service.impl;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.kama.jchatmind.auth.CurrentUser;
+import com.kama.jchatmind.agent.tools.Tool;
+import com.kama.jchatmind.config.ChatClientRegistry;
 import com.kama.jchatmind.converter.AgentConverter;
 import com.kama.jchatmind.exception.BizException;
 import com.kama.jchatmind.mapper.AgentMapper;
+import com.kama.jchatmind.mapper.KnowledgeBaseMapper;
 import com.kama.jchatmind.model.dto.AgentDTO;
 import com.kama.jchatmind.model.entity.Agent;
+import com.kama.jchatmind.model.entity.KnowledgeBase;
 import com.kama.jchatmind.model.request.CreateAgentRequest;
 import com.kama.jchatmind.model.request.UpdateAgentRequest;
 import com.kama.jchatmind.model.response.CreateAgentResponse;
 import com.kama.jchatmind.model.response.GetAgentsResponse;
 import com.kama.jchatmind.model.vo.AgentVO;
 import com.kama.jchatmind.service.AgentFacadeService;
+import com.kama.jchatmind.service.ToolFacadeService;
 import lombok.AllArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
-
+import java.util.Set;
+import java.util.UUID;
 
 @Service
 @AllArgsConstructor
 public class AgentFacadeServiceImpl implements AgentFacadeService {
 
     private final AgentMapper agentMapper;
+    private final KnowledgeBaseMapper knowledgeBaseMapper;
     private final AgentConverter agentConverter;
+    private final ChatClientRegistry chatClientRegistry;
+    private final ToolFacadeService toolFacadeService;
+    private final CurrentUser currentUser;
 
     @Override
     public GetAgentsResponse getAgents() {
-        List<Agent> agents = agentMapper.selectAll();
+        String userId = requireCurrentUserId();
+        List<Agent> agents = agentMapper.selectAllByUserId(userId);
         List<AgentVO> result = new ArrayList<>();
         for (Agent agent : agents) {
             try {
-                AgentVO vo = agentConverter.toVO(agent);
-                result.add(vo);
+                result.add(agentConverter.toVO(agent));
             } catch (JsonProcessingException e) {
                 throw new RuntimeException(e);
             }
@@ -47,75 +59,129 @@ public class AgentFacadeServiceImpl implements AgentFacadeService {
     @Override
     public CreateAgentResponse createAgent(CreateAgentRequest request) {
         try {
-            // 将 CreateAgentRequest 转换为 AgentDTO
+            String userId = requireCurrentUserId();
             AgentDTO agentDTO = agentConverter.toDTO(request);
-            
-            // 将 AgentDTO 转换为 Agent 实体
+            validateModel(agentDTO.getModel());
+            validateAllowedTools(agentDTO.getAllowedTools());
+            validateAllowedKnowledgeBases(agentDTO.getAllowedKbs(), userId);
+
             Agent agent = agentConverter.toEntity(agentDTO);
-            
-            // 设置创建时间和更新时间
+            agent.setId(UUID.randomUUID().toString());
+            agent.setUserId(userId);
+
             LocalDateTime now = LocalDateTime.now();
             agent.setCreatedAt(now);
             agent.setUpdatedAt(now);
-            
-            // 插入数据库，ID 由数据库自动生成
+
             int result = agentMapper.insert(agent);
             if (result <= 0) {
-                throw new BizException("创建 agent 失败");
+                throw new BizException("Failed to create agent");
             }
-            
-            // 返回生成的 agentId
+            if (agentMapper.selectById(agent.getId()) == null) {
+                throw new BizException("Agent insert was not persisted: " + agent.getId());
+            }
+
             return CreateAgentResponse.builder()
                     .agentId(agent.getId())
                     .build();
         } catch (JsonProcessingException e) {
-            throw new BizException("创建 agent 时发生序列化错误: " + e.getMessage());
+            throw new BizException("Failed to serialize agent: " + e.getMessage());
         }
     }
 
     @Override
     public void deleteAgent(String agentId) {
-        Agent agent = agentMapper.selectById(agentId);
+        String userId = requireCurrentUserId();
+        Agent agent = agentMapper.selectByIdAndUserId(agentId, userId);
         if (agent == null) {
-            throw new BizException("Agent 不存在: " + agentId);
+            throw new BizException("Agent does not exist or is not accessible: " + agentId);
         }
-        
-        int result = agentMapper.deleteById(agentId);
+
+        int result = agentMapper.deleteByIdAndUserId(agentId, userId);
         if (result <= 0) {
-            throw new BizException("删除 agent 失败");
+            throw new BizException("Failed to delete agent");
         }
     }
 
     @Override
     public void updateAgent(String agentId, UpdateAgentRequest request) {
         try {
-            // 查询现有的 agent
-            Agent existingAgent = agentMapper.selectById(agentId);
+            String userId = requireCurrentUserId();
+            Agent existingAgent = agentMapper.selectByIdAndUserId(agentId, userId);
             if (existingAgent == null) {
-                throw new BizException("Agent 不存在: " + agentId);
+                throw new BizException("Agent does not exist or is not accessible: " + agentId);
             }
-            
-            // 将现有 Agent 转换为 AgentDTO
+
             AgentDTO agentDTO = agentConverter.toDTO(existingAgent);
-            
-            // 使用 UpdateAgentRequest 更新 AgentDTO
             agentConverter.updateDTOFromRequest(agentDTO, request);
-            
-            // 将更新后的 AgentDTO 转换回 Agent 实体
+            validateModel(agentDTO.getModel());
+            validateAllowedTools(agentDTO.getAllowedTools());
+            validateAllowedKnowledgeBases(agentDTO.getAllowedKbs(), userId);
+
             Agent updatedAgent = agentConverter.toEntity(agentDTO);
-            
-            // 保留原有的 ID 和创建时间
             updatedAgent.setId(existingAgent.getId());
+            updatedAgent.setUserId(existingAgent.getUserId());
             updatedAgent.setCreatedAt(existingAgent.getCreatedAt());
             updatedAgent.setUpdatedAt(LocalDateTime.now());
-            
-            // 更新数据库
-            int result = agentMapper.updateById(updatedAgent);
+
+            int result = agentMapper.updateByIdAndUserId(updatedAgent, userId);
             if (result <= 0) {
-                throw new BizException("更新 agent 失败");
+                throw new BizException("Failed to update agent");
             }
         } catch (JsonProcessingException e) {
-            throw new BizException("更新 agent 时发生序列化错误: " + e.getMessage());
+            throw new BizException("Failed to serialize agent update: " + e.getMessage());
         }
+    }
+
+    private void validateModel(String model) {
+        if (!chatClientRegistry.contains(model)) {
+            throw new BizException("Unregistered model: " + model);
+        }
+    }
+
+    private void validateAllowedTools(List<String> allowedTools) {
+        if (allowedTools == null || allowedTools.isEmpty()) {
+            return;
+        }
+        Set<String> optionalToolNames = toolFacadeService.getOptionalTools()
+                .stream()
+                .map(Tool::getName)
+                .collect(java.util.stream.Collectors.toSet());
+        Set<String> seenToolNames = new HashSet<>();
+        for (String toolName : allowedTools) {
+            if (toolName == null || toolName.isBlank()) {
+                throw new BizException("Tool name cannot be empty");
+            }
+            if (!seenToolNames.add(toolName)) {
+                throw new BizException("Duplicate tool in agent config: " + toolName);
+            }
+            if (!optionalToolNames.contains(toolName)) {
+                throw new BizException("Tool does not exist or is not optional: " + toolName);
+            }
+        }
+    }
+
+    private void validateAllowedKnowledgeBases(List<String> allowedKbs, String userId) {
+        if (allowedKbs == null || allowedKbs.isEmpty()) {
+            return;
+        }
+        List<KnowledgeBase> knowledgeBases = knowledgeBaseMapper.selectByIdBatchAndUserId(allowedKbs, userId);
+        Set<String> accessibleIds = new HashSet<>();
+        for (KnowledgeBase knowledgeBase : knowledgeBases) {
+            accessibleIds.add(knowledgeBase.getId());
+        }
+        for (String kbId : allowedKbs) {
+            if (!accessibleIds.contains(kbId)) {
+                throw new BizException("Knowledge base does not exist or is not accessible: " + kbId);
+            }
+        }
+    }
+
+    private String requireCurrentUserId() {
+        String userId = currentUser.getUserId();
+        if (userId == null || userId.isBlank()) {
+            throw new BizException("User is not logged in");
+        }
+        return userId;
     }
 }

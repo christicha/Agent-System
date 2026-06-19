@@ -5,6 +5,7 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.Getter;
+import lombok.NoArgsConstructor;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 
@@ -24,12 +25,20 @@ public class ChatMessageDTO {
 
     private MetaData metadata;
 
+    private String turnId;
+
+    private MessageType messageType;
+
+    private Boolean includeInContext;
+
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
 
     @Data
     @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
     public static class MetaData {
         private ToolResponseMessage.ToolResponse toolResponse;
         private List<AssistantMessage.ToolCall> toolCalls;
@@ -53,6 +62,32 @@ public class ChatMessageDTO {
                 }
             }
             throw new IllegalArgumentException("Invalid role: " + role);
+        }
+    }
+
+    @Getter
+    @AllArgsConstructor
+    public enum MessageType {
+        USER_INPUT("USER_INPUT"),
+        FINAL_ANSWER("FINAL_ANSWER"),
+        TOOL_CALL("TOOL_CALL"),
+        TOOL_RESULT("TOOL_RESULT"),
+        RETRY_GUIDANCE("RETRY_GUIDANCE"),
+        SYSTEM_MESSAGE("SYSTEM_MESSAGE");
+
+        @JsonValue
+        private final String value;
+
+        public static MessageType fromValue(String value) {
+            if (value == null) {
+                return null;
+            }
+            for (MessageType type : values()) {
+                if (type.value.equals(value)) {
+                    return type;
+                }
+            }
+            throw new IllegalArgumentException("Invalid message type: " + value);
         }
     }
 }

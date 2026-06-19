@@ -14,6 +14,24 @@ export interface RequestOptions extends RequestInit {
 
 // API 基础路径（可以根据环境变量配置）
 export const BASE_URL = "http://localhost:8080/api";
+const TOKEN_KEY = "jchatmind_token";
+
+export function getAuthToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function setAuthToken(token: string): void {
+  localStorage.setItem(TOKEN_KEY, token);
+}
+
+export function clearAuthToken(): void {
+  localStorage.removeItem(TOKEN_KEY);
+}
+
+export function getAuthHeaders(): HeadersInit {
+  const token = getAuthToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
 
 /**
  * 构建完整的 URL（包含查询参数）
@@ -41,6 +59,10 @@ function buildUrl(url: string, params?: Record<string, string | number | boolean
  */
 async function handleResponse<T>(response: Response): Promise<ApiResponse<T>> {
   if (!response.ok) {
+    if (response.status === 401) {
+      clearAuthToken();
+      window.dispatchEvent(new Event("jchatmind:unauthorized"));
+    }
     // HTTP 状态码错误
     throw new Error(`HTTP error! status: ${response.status}`);
   }
@@ -71,6 +93,7 @@ async function request<T = unknown>(
   // 设置默认请求头
   const defaultHeaders: HeadersInit = {
     "Content-Type": "application/json",
+    ...getAuthHeaders(),
     ...headers,
   };
 

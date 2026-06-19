@@ -1,46 +1,55 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   createKnowledgeBase,
-  type CreateKnowledgeBaseRequest,
+  deleteKnowledgeBase,
   getKnowledgeBases,
+  type CreateKnowledgeBaseRequest,
 } from "../api/api.ts";
 import type { KnowledgeBase } from "../types";
+
+const KNOWLEDGE_BASES_CHANGED_EVENT = "jchatmind:knowledge-bases-changed";
 
 export function useKnowledgeBases() {
   const [knowledgeBases, setKnowledgeBases] = useState<KnowledgeBase[]>([]);
 
-  useEffect(() => {
-    async function fetchData() {
-      const resp = await getKnowledgeBases();
-      // 将 KnowledgeBaseVO 转换为 KnowledgeBase 类型
-      const converted = resp.knowledgeBases.map((kb) => ({
-        knowledgeBaseId: kb.id,
-        name: kb.name,
-        description: kb.description || "",
-      }));
-      setKnowledgeBases(converted);
-    }
-
-    fetchData().then();
+  const refreshKnowledgeBases = useCallback(async () => {
+    const response = await getKnowledgeBases();
+    setKnowledgeBases(
+      response.knowledgeBases.map((knowledgeBase) => ({
+        knowledgeBaseId: knowledgeBase.id,
+        name: knowledgeBase.name,
+        description: knowledgeBase.description || "",
+      })),
+    );
   }, []);
 
-  async function createKnowledgeBaseHandle(
-    request: CreateKnowledgeBaseRequest,
-  ) {
+  useEffect(() => {
+    refreshKnowledgeBases();
+    const handleChanged = () => {
+      refreshKnowledgeBases();
+    };
+    window.addEventListener(KNOWLEDGE_BASES_CHANGED_EVENT, handleChanged);
+    return () => {
+      window.removeEventListener(KNOWLEDGE_BASES_CHANGED_EVENT, handleChanged);
+    };
+  }, [refreshKnowledgeBases]);
+
+  async function createKnowledgeBaseHandle(request: CreateKnowledgeBaseRequest) {
     await createKnowledgeBase(request);
-    const resp = await getKnowledgeBases();
-    // 将 KnowledgeBaseVO 转换为 KnowledgeBase 类型
-    const converted = resp.knowledgeBases.map((kb) => ({
-      knowledgeBaseId: kb.id,
-      name: kb.name,
-      description: kb.description || "",
-    }));
-    setKnowledgeBases(converted);
+    await refreshKnowledgeBases();
+    window.dispatchEvent(new Event(KNOWLEDGE_BASES_CHANGED_EVENT));
+  }
+
+  async function deleteKnowledgeBaseHandle(knowledgeBaseId: string) {
+    await deleteKnowledgeBase(knowledgeBaseId);
+    await refreshKnowledgeBases();
+    window.dispatchEvent(new Event(KNOWLEDGE_BASES_CHANGED_EVENT));
   }
 
   return {
     knowledgeBases,
     createKnowledgeBaseHandle,
+    deleteKnowledgeBaseHandle,
+    refreshKnowledgeBases,
   };
 }
-

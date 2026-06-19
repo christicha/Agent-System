@@ -22,9 +22,15 @@ public interface ChunkBgeM3Mapper {
 
     int updateById(ChunkBgeM3 chunkBgeM3);
 
-    List<ChunkBgeM3> similaritySearch(
+    List<ChunkBgeM3> vectorSearch(
             @Param("kbId") String kbId,
             @Param("vectorLiteral") String vectorLiteral,
+            @Param("limit") int limit
+    );
+
+    List<ChunkBgeM3> bm25Search(
+            @Param("kbId") String kbId,
+            @Param("query") String query,
             @Param("limit") int limit
     );
 }

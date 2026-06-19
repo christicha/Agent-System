@@ -1,10 +1,8 @@
 package com.kama.jchatmind.model.dto;
 
-import com.fasterxml.jackson.annotation.JsonValue;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
-import lombok.Getter;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -20,7 +18,7 @@ public class AgentDTO {
 
     private String systemPrompt;
 
-    private ModelType model;
+    private String model;
 
     private List<String> allowedTools;
 
@@ -31,25 +29,6 @@ public class AgentDTO {
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
-
-    @Getter
-    @AllArgsConstructor
-    public enum ModelType {
-        DEEPSEEK_CHAT("deepseek-chat"),
-        GLM_4_6("glm-4.6");
-
-        @JsonValue
-        private final String modelName;
-
-        public static ModelType fromModelName(String modelName) {
-            for (ModelType type : ModelType.values()) {
-                if (type.modelName.equals(modelName)) {
-                    return type;
-                }
-            }
-            throw new IllegalArgumentException("Unknown model type: " + modelName);
-        }
-    }
 
     @Data
     @AllArgsConstructor

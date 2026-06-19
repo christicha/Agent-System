@@ -29,6 +29,11 @@ public class ChatMessageConverter {
                 .metadata(chatMessageDTO.getMetadata() != null
                         ? objectMapper.writeValueAsString(chatMessageDTO.getMetadata())
                         : null)
+                .turnId(chatMessageDTO.getTurnId())
+                .messageType(chatMessageDTO.getMessageType() != null
+                        ? chatMessageDTO.getMessageType().getValue()
+                        : null)
+                .includeInContext(chatMessageDTO.getIncludeInContext())
                 .createdAt(chatMessageDTO.getCreatedAt())
                 .updatedAt(chatMessageDTO.getUpdatedAt())
                 .build();
@@ -46,6 +51,9 @@ public class ChatMessageConverter {
                 .metadata(chatMessage.getMetadata() != null
                         ? objectMapper.readValue(chatMessage.getMetadata(), ChatMessageDTO.MetaData.class)
                         : null)
+                .turnId(chatMessage.getTurnId())
+                .messageType(ChatMessageDTO.MessageType.fromValue(chatMessage.getMessageType()))
+                .includeInContext(chatMessage.getIncludeInContext())
                 .createdAt(chatMessage.getCreatedAt())
                 .updatedAt(chatMessage.getUpdatedAt())
                 .build();
@@ -58,6 +66,9 @@ public class ChatMessageConverter {
                 .role(dto.getRole())
                 .content(dto.getContent())
                 .metadata(dto.getMetadata())
+                .turnId(dto.getTurnId())
+                .messageType(dto.getMessageType())
+                .includeInContext(dto.getIncludeInContext())
                 .build();
     }
 

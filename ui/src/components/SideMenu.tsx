@@ -1,6 +1,6 @@
 import React, { useState } from "react";
-import { RobotOutlined } from "@ant-design/icons";
-import { Tabs, type TabsProps } from "antd";
+import { LogoutOutlined, RobotOutlined, UserOutlined } from "@ant-design/icons";
+import { Button, Tabs, Tooltip, type TabsProps } from "antd";
 import { useNavigate } from "react-router-dom";
 import AgentTabContent from "./tabs/AgentTabContent.tsx";
 import AddAgentModal from "./modals/AddAgentModal.tsx";
@@ -11,10 +11,11 @@ import { useAgents } from "../hooks/useAgents.ts";
 import { useKnowledgeBases } from "../hooks/useKnowledgeBases.ts";
 
 interface SideMenuProps {
-  children?: React.ReactNode;
+  currentUserEmail: string;
+  onLogout: () => Promise<void>;
 }
 
-const SideMenu: React.FC<SideMenuProps> = () => {
+const SideMenu: React.FC<SideMenuProps> = ({ currentUserEmail, onLogout }) => {
   const navigate = useNavigate();
 
   const [isAddAgentModalOpen, setIsAddAgentModalOpen] = useState(false);
@@ -45,7 +46,11 @@ const SideMenu: React.FC<SideMenuProps> = () => {
     return "agent";
   });
 
-  const { knowledgeBases, createKnowledgeBaseHandle } = useKnowledgeBases();
+  const {
+    knowledgeBases,
+    createKnowledgeBaseHandle,
+    deleteKnowledgeBaseHandle,
+  } = useKnowledgeBases();
 
   // 处理标签页切换
   const handleTabChange = (key: string) => {
@@ -59,7 +64,14 @@ const SideMenu: React.FC<SideMenuProps> = () => {
       children: (
         <AgentTabContent
           agents={agents}
-          onSelectAgent={() => {}}
+          onSelectAgent={(agentId) => {
+            setActiveKey("chat");
+            navigate("/", {
+              state: {
+                agentId,
+              },
+            });
+          }}
           onCreateAgentClick={toggleAddAgentModal}
           onEditAgent={(agent) => {
             setEditingAgent(agent);
@@ -84,6 +96,7 @@ const SideMenu: React.FC<SideMenuProps> = () => {
           onSelectKnowledgeBase={(knowledgeBaseId) => {
             navigate(`/knowledge-base/${knowledgeBaseId}`);
           }}
+          onDeleteKnowledgeBase={deleteKnowledgeBaseHandle}
         />
       ),
     },
@@ -106,6 +119,25 @@ const SideMenu: React.FC<SideMenuProps> = () => {
           items={items}
           // className="h-full flex flex-col [&_.ant-tabs-content-holder]:flex-1 [&_.ant-tabs-content-holder]:min-h-0 [&_.ant-tabs-content]:h-full [&_.ant-tabs-tabpane]:h-full"
         />
+      </div>
+      <div className="border-t border-gray-200 py-3 px-2 flex items-center gap-2">
+        <div className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center shrink-0">
+          <UserOutlined className="text-gray-600" />
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className="text-xs text-gray-500">当前用户</div>
+          <div className="text-sm text-gray-800 truncate" title={currentUserEmail}>
+            {currentUserEmail || "加载中..."}
+          </div>
+        </div>
+        <Tooltip title="退出登录">
+          <Button
+            type="text"
+            icon={<LogoutOutlined />}
+            aria-label="退出登录"
+            onClick={() => onLogout()}
+          />
+        </Tooltip>
       </div>
       <AddAgentModal
         open={isAddAgentModalOpen}

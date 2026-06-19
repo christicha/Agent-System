@@ -22,6 +22,12 @@ public class ChatMessage {
     // JSON String
     private String metadata;
 
+    private String turnId;
+
+    private String messageType;
+
+    private Boolean includeInContext;
+
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;

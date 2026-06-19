@@ -5,22 +5,23 @@ import org.apache.ibatis.type.JdbcType;
 import org.apache.ibatis.type.MappedJdbcTypes;
 import org.apache.ibatis.type.MappedTypes;
 
-import java.sql.*;
+import java.sql.CallableStatement;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 
-@MappedJdbcTypes(JdbcType.OTHER)
+@MappedJdbcTypes({JdbcType.VARCHAR, JdbcType.OTHER})
 @MappedTypes(float[].class)
 public class PgVectorTypeHandler extends BaseTypeHandler<float[]> {
 
     @Override
-    public void setNonNullParameter(PreparedStatement ps, int i, float[] parameter, JdbcType jdbcType) throws SQLException {
-        StringBuilder sb = new StringBuilder();
-        sb.append('[');
-        for (int j = 0; j < parameter.length; j++) {
-            sb.append(parameter[j]);
-            if (j < parameter.length - 1) sb.append(',');
-        }
-        sb.append(']');
-        ps.setObject(i, sb.toString(), Types.OTHER);
+    public void setNonNullParameter(
+            PreparedStatement ps,
+            int parameterIndex,
+            float[] parameter,
+            JdbcType jdbcType
+    ) throws SQLException {
+        ps.setString(parameterIndex, toVectorLiteral(parameter));
     }
 
     @Override
@@ -38,16 +39,35 @@ public class PgVectorTypeHandler extends BaseTypeHandler<float[]> {
         return parse(cs.getString(columnIndex));
     }
 
-    private float[] parse(String vectorText) {
-        if (vectorText == null) return null;
-        // 去掉 "[ ]"
-        vectorText = vectorText.replace("[", "").replace("]", "");
-        if (vectorText.isBlank()) return new float[0];
-        String[] parts = vectorText.split(",");
-        float[] arr = new float[parts.length];
-        for (int i = 0; i < parts.length; i++) {
-            arr[i] = Float.parseFloat(parts[i]);
+    private String toVectorLiteral(float[] vector) {
+        StringBuilder literal = new StringBuilder("[");
+        for (int index = 0; index < vector.length; index++) {
+            if (index > 0) {
+                literal.append(',');
+            }
+            literal.append(vector[index]);
         }
-        return arr;
+        return literal.append(']').toString();
+    }
+
+    private float[] parse(String vectorLiteral) {
+        if (vectorLiteral == null) {
+            return null;
+        }
+
+        String value = vectorLiteral.trim();
+        if (value.startsWith("[") && value.endsWith("]")) {
+            value = value.substring(1, value.length() - 1);
+        }
+        if (value.isBlank()) {
+            return new float[0];
+        }
+
+        String[] parts = value.split(",");
+        float[] vector = new float[parts.length];
+        for (int index = 0; index < parts.length; index++) {
+            vector[index] = Float.parseFloat(parts[index].trim());
+        }
+        return vector;
     }
 }

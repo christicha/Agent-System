@@ -10,7 +10,10 @@
         <result property="docId" column="doc_id" jdbcType="VARCHAR"/>
         <result property="content" column="content" jdbcType="VARCHAR"/>
         <result property="metadata" column="metadata" jdbcType="VARCHAR"/>
-        <result property="embedding" column="embedding" jdbcType="OTHER"/>
+        <result property="embedding"
+                column="embedding"
+                jdbcType="OTHER"
+                typeHandler="com.kama.jchatmind.typehandler.PgVectorTypeHandler"/>
         <result property="createdAt" column="created_at" jdbcType="TIMESTAMP"/>
         <result property="updatedAt" column="updated_at" jdbcType="TIMESTAMP"/>
     </resultMap>
@@ -21,21 +24,22 @@
         created_at,updated_at
     </sql>
 
-    <insert id="insert" parameterType="com.kama.jchatmind.model.entity.ChunkBgeM3"
-            keyColumn="id" keyProperty="id" useGeneratedKeys="true">
+    <insert id="insert" parameterType="com.kama.jchatmind.model.entity.ChunkBgeM3">
         INSERT INTO chunk_bge_m3
-        (kb_id,
+        (id,
+         kb_id,
          doc_id,
          content,
          metadata,
          embedding,
          created_at,
          updated_at)
-        VALUES (CAST(#{kbId} AS uuid),
+        VALUES (CAST(#{id} AS uuid),
+                CAST(#{kbId} AS uuid),
                 CAST(#{docId} AS uuid),
                 #{content},
-                #{metadata},
-                #{embedding}::vector,
+                CAST(#{metadata} AS jsonb),
+                #{embedding,jdbcType=VARCHAR,typeHandler=com.kama.jchatmind.typehandler.PgVectorTypeHandler}::vector,
                 #{createdAt},
                 #{updatedAt})
     </insert>
@@ -45,7 +49,7 @@
                kb_id,
                doc_id,
                content,
-               metadata,
+               metadata::text AS metadata,
                embedding,
                created_at,
                updated_at
@@ -72,29 +76,50 @@
                 content = #{content},
             </if>
             <if test="metadata != null">
-                metadata = #{metadata},
+                metadata = CAST(#{metadata} AS jsonb),
             </if>
             <if test="embedding != null">
-                embedding = #{embedding}::vector,
+                embedding = #{embedding,jdbcType=VARCHAR,typeHandler=com.kama.jchatmind.typehandler.PgVectorTypeHandler}::vector,
             </if>
             updated_at = NOW()
         </set>
         WHERE id = CAST(#{id} AS uuid)
     </update>
 
-    <select id="similaritySearch" resultMap="BaseResultMap">
+    <select id="vectorSearch" resultMap="BaseResultMap">
         <![CDATA[
         SELECT id,
                kb_id,
                doc_id,
                content,
-               metadata,
+               metadata::text AS metadata,
                embedding,
                created_at,
                updated_at
         FROM chunk_bge_m3
         WHERE kb_id = CAST(#{kbId} AS uuid)
-        ORDER BY embedding <-> #{vectorLiteral}::vector
+        ORDER BY embedding <=> #{vectorLiteral}::vector
+        LIMIT #{limit}
+        ]]>
+    </select>
+
+    <select id="bm25Search" resultMap="BaseResultMap">
+        <![CDATA[
+        SELECT id,
+               kb_id,
+               doc_id,
+               content,
+               metadata::text AS metadata,
+               embedding,
+               created_at,
+               updated_at
+        FROM chunk_bge_m3
+        WHERE kb_id = CAST(#{kbId} AS uuid)
+          AND to_tsvector('simple', coalesce(content, '')) @@ websearch_to_tsquery('simple', #{query})
+        ORDER BY ts_rank_cd(
+                     to_tsvector('simple', coalesce(content, '')),
+                     websearch_to_tsquery('simple', #{query})
+                 ) DESC
         LIMIT #{limit}
         ]]>
     </select>

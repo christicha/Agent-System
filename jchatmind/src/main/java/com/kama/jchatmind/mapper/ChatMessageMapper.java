@@ -2,6 +2,7 @@ package com.kama.jchatmind.mapper;
 
 import com.kama.jchatmind.model.entity.ChatMessage;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
 
 import java.util.List;
 
@@ -17,11 +18,24 @@ public interface ChatMessageMapper {
 
     ChatMessage selectById(String id);
 
+    ChatMessage selectByIdAndUserId(@Param("id") String id, @Param("userId") String userId);
+
     List<ChatMessage> selectBySessionId(String sessionId);
 
-    List<ChatMessage> selectBySessionIdRecently(String sessionId, int limit);
+    List<ChatMessage> selectBySessionIdAndUserId(@Param("sessionId") String sessionId, @Param("userId") String userId);
+
+    List<ChatMessage> selectBySessionIdRecently(@Param("sessionId") String sessionId, @Param("limit") int limit);
+
+    List<ChatMessage> selectContextBySessionIdRecently(
+            @Param("sessionId") String sessionId,
+            @Param("limit") int limit
+    );
 
     int deleteById(String id);
 
+    int deleteByIdAndUserId(@Param("id") String id, @Param("userId") String userId);
+
     int updateById(ChatMessage chatMessage);
+
+    int updateByIdAndUserId(@Param("chatMessage") ChatMessage chatMessage, @Param("userId") String userId);
 }

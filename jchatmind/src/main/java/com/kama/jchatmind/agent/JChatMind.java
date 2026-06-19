@@ -1,5 +1,12 @@
 package com.kama.jchatmind.agent;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.kama.jchatmind.agent.output.AgentOutput;
+import com.kama.jchatmind.agent.output.AgentOutputClassifier;
+import com.kama.jchatmind.agent.output.FinalAnswerOutput;
+import com.kama.jchatmind.agent.output.InvalidOutput;
+import com.kama.jchatmind.agent.output.ToolCallOutput;
 import com.kama.jchatmind.converter.ChatMessageConverter;
 import com.kama.jchatmind.message.SseMessage;
 import com.kama.jchatmind.model.dto.ChatMessageDTO;
@@ -24,7 +31,9 @@ import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -63,10 +72,20 @@ public class JChatMind {
     // 模型的聊天会话 ID
     private String chatSessionId;
 
+    private String turnId;
+
     // 最多循环次数
     private static final Integer MAX_STEPS = 20;
 
+    private static final Integer MAX_TOOL_RETRY_TIMES = 3;
+
     private static final Integer DEFAULT_MAX_MESSAGES = 20;
+
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    private final Map<String, Integer> retryableFailureCounts = new HashMap<>();
+
+    private final Map<String, Integer> invalidOutputFailureCounts = new HashMap<>();
 
     // SpringAI 自带的 ChatOptions, 不是 AgentDTO.ChatOptions
     private ChatOptions chatOptions;
@@ -78,11 +97,21 @@ public class JChatMind {
 
     private ChatMessageFacadeService chatMessageFacadeService;
 
+    private final AgentOutputClassifier agentOutputClassifier = new AgentOutputClassifier();
+
     // 最后一次的 ChatResponse
     private ChatResponse lastChatResponse;
 
     // AI 返回的，已经持久化，但是需要 sse 发给前端的消息
     private final List<ChatMessageDTO> pendingChatMessages = new ArrayList<>();
+
+    private boolean terminalStatusSent = false;
+
+    private boolean modelOutputRetryRequested = false;
+
+    private String successfulWeatherFallback;
+
+    private boolean finalAnswerPersisted;
 
     public JChatMind() {
     }
@@ -94,12 +123,13 @@ public class JChatMind {
                      ChatClient chatClient,
                      Integer maxMessages,
                      List<Message> memory,
-                     List<ToolCallback> availableTools,
-                     List<KnowledgeBaseDTO> availableKbs,
-                     String chatSessionId,
-                     SseService sseService,
-                     ChatMessageFacadeService chatMessageFacadeService,
-                     ChatMessageConverter chatMessageConverter
+                      List<ToolCallback> availableTools,
+                      List<KnowledgeBaseDTO> availableKbs,
+                      String chatSessionId,
+                      String turnId,
+                      SseService sseService,
+                      ChatMessageFacadeService chatMessageFacadeService,
+                      ChatMessageConverter chatMessageConverter
     ) {
         this.agentId = agentId;
         this.name = name;
@@ -112,6 +142,7 @@ public class JChatMind {
         this.availableKbs = availableKbs;
 
         this.chatSessionId = chatSessionId;
+        this.turnId = turnId;
         this.sseService = sseService;
 
         this.chatMessageFacadeService = chatMessageFacadeService;
@@ -169,9 +200,16 @@ public class JChatMind {
     private void saveMessage(Message message) {
         ChatMessageDTO.ChatMessageDTOBuilder builder = ChatMessageDTO.builder();
         if (message instanceof AssistantMessage assistantMessage) {
+            boolean toolCall = assistantMessage.getToolCalls() != null
+                    && !assistantMessage.getToolCalls().isEmpty();
             ChatMessageDTO chatMessageDTO = builder.role(ChatMessageDTO.RoleType.ASSISTANT)
                     .content(assistantMessage.getText())
                     .sessionId(this.chatSessionId)
+                    .turnId(this.turnId)
+                    .messageType(toolCall
+                            ? ChatMessageDTO.MessageType.TOOL_CALL
+                            : ChatMessageDTO.MessageType.FINAL_ANSWER)
+                    .includeInContext(!toolCall)
                     .metadata(ChatMessageDTO.MetaData.builder()
                             .toolCalls(assistantMessage.getToolCalls())
                             .build())
@@ -179,12 +217,18 @@ public class JChatMind {
             CreateChatMessageResponse chatMessage = chatMessageFacadeService.createChatMessage(chatMessageDTO);
             chatMessageDTO.setId(chatMessage.getChatMessageId());
             pendingChatMessages.add(chatMessageDTO);
+            if (!toolCall && StringUtils.hasText(assistantMessage.getText())) {
+                finalAnswerPersisted = true;
+            }
         } else if (message instanceof ToolResponseMessage toolResponseMessage) {
             // 持久化 ToolResponseMessage
             for (ToolResponseMessage.ToolResponse toolResponse : toolResponseMessage.getResponses()) {
                 ChatMessageDTO chatMessageDTO = builder.role(ChatMessageDTO.RoleType.TOOL)
                         .content(toolResponse.responseData())
                         .sessionId(this.chatSessionId)
+                        .turnId(this.turnId)
+                        .messageType(ChatMessageDTO.MessageType.TOOL_RESULT)
+                        .includeInContext(false)
                         .metadata(ChatMessageDTO.MetaData.builder()
                                 .toolResponse(toolResponse)
                                 .build())
@@ -216,8 +260,34 @@ public class JChatMind {
         pendingChatMessages.clear();
     }
 
+    private void sendAgentStatus(SseMessage.Type type, String statusText, boolean done) {
+        if (done && terminalStatusSent) {
+            return;
+        }
+        SseMessage sseMessage = SseMessage.builder()
+                .type(type)
+                .payload(SseMessage.Payload.builder()
+                        .statusText(statusText)
+                        .done(done)
+                        .build())
+                .metadata(SseMessage.Metadata.builder().build())
+                .build();
+        try {
+            sseService.send(this.chatSessionId, sseMessage);
+        } catch (Exception e) {
+            log.warn("Agent status SSE send failed: sessionId={}, type={}, statusText={}",
+                    this.chatSessionId, type, statusText, e);
+        }
+        if (done) {
+            terminalStatusSent = true;
+        }
+    }
+
     // thinkPrompt 应该放到 system 中还是
     private boolean think() {
+        this.agentState = AgentState.THINKING;
+        sendAgentStatus(SseMessage.Type.AI_THINKING, "正在分析上下文并选择下一步动作", false);
+
         String thinkPrompt = """
                 现在你是一个智能的的具体「决策模块」
                 请根据当前对话上下文，决定下一步的动作。
@@ -225,6 +295,17 @@ public class JChatMind {
                 【额外信息】
                 - 你目前拥有的知识库列表以及描述：%s
                 - 如果有缺失的上下文时，优先从知识库中进行搜索
+
+                【天气工具调用规则】
+                - 用户查询任何新地点的天气时，必须先调用 resolve_adcode，参数是用户提供的地点名称。
+                - resolve_adcode 成功后，从结果中读取六位 adcode，再调用 weather。
+                - weather 的 adcode 参数只能填写 resolve_adcode 返回的六位数字，禁止直接填写城市名称。
+                - 用户改查另一个地点时，必须重新调用 resolve_adcode，不能复用上一个地点的 adcode。
+                - weather 成功返回后，必须根据返回的 lives 或 forecasts 数据立即生成用户可读的最终天气答复，不要返回空文本。
+
+                【最终回答规则】
+                - 工具执行完成后，必须直接输出面向用户的自然语言最终回答。
+                - 不要调用 directAnswer 或 terminate；没有下一步工具时直接输出回答文本。
                 """.formatted(this.availableKbs);
 
         // 将 thinkPrompt 通过 .user(thinkPrompt) 的方式构造进入 chatClient 中
@@ -232,7 +313,7 @@ public class JChatMind {
         // 又能够避免将 thinkPrompt 加入到聊天记录中
         Prompt prompt = Prompt.builder()
                 .chatOptions(this.chatOptions)
-                .messages(this.chatMemory.get(this.chatSessionId))
+                .messages(sanitizeMessagesForModel(this.chatMemory.get(this.chatSessionId)))
                 .build();
 
         this.lastChatResponse = this.chatClient
@@ -249,11 +330,23 @@ public class JChatMind {
                 .getResult()
                 .getOutput();
 
-        List<AssistantMessage.ToolCall> toolCalls = output.getToolCalls();
+        AgentOutput adaptedOutput = this.agentOutputClassifier.classify(output);
+        if (adaptedOutput instanceof InvalidOutput invalidOutput) {
+            handleInvalidModelOutput(invalidOutput);
+            return false;
+        }
+
+        List<AssistantMessage.ToolCall> toolCalls = adaptedOutput instanceof ToolCallOutput toolCallOutput
+                ? toolCallOutput.toolCalls()
+                : List.of();
 
         // 保存
         saveMessage(output);
         refreshPendingMessages();
+
+        if (adaptedOutput instanceof FinalAnswerOutput) {
+            invalidOutputFailureCounts.clear();
+        }
 
         // 打印工具调用
         logToolCalls(toolCalls);
@@ -269,9 +362,11 @@ public class JChatMind {
         if (!this.lastChatResponse.hasToolCalls()) {
             return;
         }
+        this.agentState = AgentState.EXECUTING;
+        sendAgentStatus(SseMessage.Type.AI_EXECUTING, "正在执行工具调用并校验结果", false);
 
         Prompt prompt = Prompt.builder()
-                .messages(this.chatMemory.get(this.chatSessionId))
+                .messages(sanitizeMessagesForModel(this.chatMemory.get(this.chatSessionId)))
                 .chatOptions(this.chatOptions)
                 .build();
 
@@ -295,11 +390,38 @@ public class JChatMind {
         saveMessage(toolResponseMessage);
         refreshPendingMessages();
 
-        if (toolResponseMessage.getResponses()
-                .stream()
-                .anyMatch(resp -> resp.name().equals("terminate"))) {
-            this.agentState = AgentState.FINISHED;
-            log.info("任务结束");
+        captureSuccessfulWeatherFallback(toolResponseMessage);
+
+        if (containsToolResponse(toolResponseMessage, "terminate") && !finalAnswerPersisted) {
+            if (StringUtils.hasText(successfulWeatherFallback)) {
+                publishFallbackAnswer(successfulWeatherFallback);
+            } else {
+                this.chatMemory.add(
+                        this.chatSessionId,
+                        new SystemMessage("不要再次调用 terminate。请根据已有结果直接输出面向用户的最终回答文本。")
+                );
+                sendAgentStatus(SseMessage.Type.AI_THINKING, "正在整理最终回答", false);
+            }
+            return;
+        }
+
+        ToolRetryDecision retryDecision = evaluateToolRetryDecision(toolResponseMessage);
+        if (retryDecision.retryExhausted()) {
+            this.agentState = AgentState.ERROR;
+            sendAgentStatus(SseMessage.Type.AI_ERROR, "工具调用失败且重试次数已耗尽：" + retryDecision.message(), true);
+            log.warn("工具调用失败且重试次数已耗尽: {}", retryDecision.message());
+        } else if (retryDecision.nonRetryableFailure()) {
+            this.agentState = AgentState.ERROR;
+            sendAgentStatus(SseMessage.Type.AI_ERROR, "工具调用失败且不可重试：" + retryDecision.message(), true);
+            log.warn("工具调用失败且不可重试: {}", retryDecision.message());
+        } else if (retryDecision.retryableFailure()) {
+            appendRetryGuidance(retryDecision);
+            sendAgentStatus(
+                    SseMessage.Type.AI_THINKING,
+                    "工具调用失败，正在根据反馈重试：" + retryDecision.message(),
+                    false
+            );
+            log.info("工具调用失败但允许重试: {}", retryDecision.message());
         }
     }
 
@@ -307,6 +429,10 @@ public class JChatMind {
     private void step() {
         if (think()) {
             execute();
+        } else if (agentState == AgentState.ERROR) {
+            return;
+        } else if (modelOutputRetryRequested) {
+            modelOutputRetryRequested = false;
         } else { // 没有工具调用
             agentState = AgentState.FINISHED;
         }
@@ -319,20 +445,286 @@ public class JChatMind {
         }
 
         try {
-            for (int i = 0; i < MAX_STEPS && agentState != AgentState.FINISHED; i++) {
+            this.agentState = AgentState.PLANNING;
+            sendAgentStatus(SseMessage.Type.AI_PLANNING, "正在规划任务执行步骤", false);
+
+            for (int i = 0; i < MAX_STEPS && agentState != AgentState.FINISHED && agentState != AgentState.ERROR; i++) {
                 // 当前步骤，用于实现 Agent Loop
                 int currentStep = i + 1;
                 step();
-                if (currentStep >= MAX_STEPS) {
+                if (currentStep >= MAX_STEPS && agentState != AgentState.ERROR) {
                     agentState = AgentState.FINISHED;
+                    sendAgentStatus(SseMessage.Type.AI_DONE, "已达到最大执行步数，任务结束", true);
                     log.warn("Max steps reached, stopping agent");
                 }
             }
-            agentState = AgentState.FINISHED;
+            if (agentState != AgentState.ERROR) {
+                agentState = AgentState.FINISHED;
+                sendAgentStatus(SseMessage.Type.AI_DONE, "任务已完成", true);
+            }
         } catch (Exception e) {
+            if (StringUtils.hasText(successfulWeatherFallback)) {
+                log.warn("Model failed after a successful weather query; publishing fallback answer", e);
+                publishFallbackAnswer(successfulWeatherFallback);
+                return;
+            }
             agentState = AgentState.ERROR;
+            sendAgentStatus(SseMessage.Type.AI_ERROR, "Agent 执行异常：" + e.getMessage(), true);
             log.error("Error running agent", e);
             throw new RuntimeException("Error running agent", e);
+        }
+    }
+
+    private ToolRetryDecision evaluateToolRetryDecision(ToolResponseMessage toolResponseMessage) {
+        ToolRetryDecision decision = ToolRetryDecision.none();
+        for (ToolResponseMessage.ToolResponse response : toolResponseMessage.getResponses()) {
+            ToolResultSnapshot snapshot = parseToolResult(response);
+            if (snapshot == null) {
+                continue;
+            }
+            if (snapshot.success()) {
+                retryableFailureCounts.keySet().removeIf(key -> key.startsWith(response.name() + "::"));
+                continue;
+            }
+            String retryKey = response.name() + "::" + snapshot.errorMessage();
+            if (!snapshot.retryable()) {
+                retryableFailureCounts.remove(retryKey);
+                decision = decision.merge(ToolRetryDecision.nonRetryable(
+                        "tool=" + response.name() + ", error=" + snapshot.errorMessage()
+                ));
+                continue;
+            }
+
+            int retryTimes = retryableFailureCounts.getOrDefault(retryKey, 0) + 1;
+            retryableFailureCounts.put(retryKey, retryTimes);
+            if (retryTimes > MAX_TOOL_RETRY_TIMES) {
+                decision = decision.merge(ToolRetryDecision.exhausted(
+                        response.name(),
+                        snapshot.errorMessage(),
+                        snapshot.llmAdvice(),
+                        retryTimes,
+                        MAX_TOOL_RETRY_TIMES
+                ));
+            } else {
+                decision = decision.merge(ToolRetryDecision.retryable(
+                        response.name(),
+                        snapshot.errorMessage(),
+                        snapshot.llmAdvice(),
+                        retryTimes,
+                        MAX_TOOL_RETRY_TIMES
+                ));
+            }
+        }
+        return decision;
+    }
+
+    private void handleInvalidModelOutput(InvalidOutput invalidOutput) {
+        if (StringUtils.hasText(successfulWeatherFallback)) {
+            publishFallbackAnswer(successfulWeatherFallback);
+            return;
+        }
+
+        String retryKey = invalidOutput.reason();
+        int retryTimes = invalidOutputFailureCounts.getOrDefault(retryKey, 0) + 1;
+        invalidOutputFailureCounts.put(retryKey, retryTimes);
+
+        if (!invalidOutput.retryable() || retryTimes > MAX_TOOL_RETRY_TIMES) {
+            this.agentState = AgentState.ERROR;
+            sendAgentStatus(
+                    SseMessage.Type.AI_ERROR,
+                    "模型输出格式无效，无法继续执行：" + invalidOutput.reason(),
+                    true
+            );
+            log.warn("Invalid model output exhausted: retry={}/{}, reason={}, raw={}",
+                    retryTimes, MAX_TOOL_RETRY_TIMES, invalidOutput.reason(), invalidOutput.rawOutput());
+            return;
+        }
+
+        String retryPrompt = """
+                上一次模型输出无法被 Agent 解析，这是第 %d/%d 次格式修正重试。
+                - 错误原因：%s
+                - 修正建议：%s
+                请严格输出一种结果：
+                1. 如果需要工具，使用系统提供的 tool-calling 协议调用工具，不要把工具调用打印成普通 JSON 文本。
+                2. 如果不需要工具，直接输出最终回答文本。
+                """.formatted(
+                retryTimes,
+                MAX_TOOL_RETRY_TIMES,
+                invalidOutput.reason(),
+                StringUtils.hasText(invalidOutput.llmAdvice()) ? invalidOutput.llmAdvice() : "修正输出格式后重试。"
+        );
+        this.chatMemory.add(this.chatSessionId, new SystemMessage(retryPrompt));
+        this.modelOutputRetryRequested = true;
+        sendAgentStatus(
+                SseMessage.Type.AI_THINKING,
+                "模型输出格式需要修正，正在重试：" + invalidOutput.reason(),
+                false
+        );
+        log.info("Invalid model output is retryable: retry={}/{}, reason={}",
+                retryTimes, MAX_TOOL_RETRY_TIMES, invalidOutput.reason());
+    }
+
+    private ToolResultSnapshot parseToolResult(ToolResponseMessage.ToolResponse response) {
+        try {
+            JsonNode root = objectMapper.readTree(response.responseData());
+            if (!root.has("success")) {
+                return null;
+            }
+            boolean success = root.path("success").asBoolean(false);
+            boolean retryable = root.path("retryable").asBoolean(false);
+            String errorMessage = root.path("errorMessage").asText("");
+            String llmAdvice = root.path("llmAdvice").asText("");
+            return new ToolResultSnapshot(success, retryable, errorMessage, llmAdvice);
+        } catch (Exception e) {
+            log.debug("工具返回不是 ToolResult JSON, tool={}, response={}", response.name(), response.responseData());
+            return null;
+        }
+    }
+
+    private void captureSuccessfulWeatherFallback(ToolResponseMessage toolResponseMessage) {
+        for (ToolResponseMessage.ToolResponse response : toolResponseMessage.getResponses()) {
+            if (!"weather".equals(response.name())) {
+                continue;
+            }
+            try {
+                JsonNode toolResult = objectMapper.readTree(response.responseData());
+                if (!toolResult.path("success").asBoolean(false)) {
+                    continue;
+                }
+                JsonNode weather = objectMapper.readTree(toolResult.path("result").asText(""));
+                JsonNode lives = weather.path("lives");
+                if (lives.isArray() && !lives.isEmpty()) {
+                    JsonNode live = lives.get(0);
+                    successfulWeatherFallback = String.format(
+                            "%s当前天气：%s，温度%s℃，湿度%s%%，%s风%s级。数据更新时间：%s。",
+                            live.path("city").asText("该地区"),
+                            live.path("weather").asText("未知"),
+                            live.path("temperature").asText("--"),
+                            live.path("humidity").asText("--"),
+                            live.path("winddirection").asText(""),
+                            live.path("windpower").asText("--"),
+                            live.path("reporttime").asText("未知")
+                    );
+                    return;
+                }
+            } catch (Exception e) {
+                log.debug("Unable to build weather fallback response: {}", response.responseData(), e);
+            }
+        }
+    }
+
+    private boolean containsToolResponse(ToolResponseMessage message, String toolName) {
+        return message.getResponses()
+                .stream()
+                .anyMatch(response -> toolName.equals(response.name()));
+    }
+
+    private void publishFallbackAnswer(String answer) {
+        AssistantMessage fallback = new AssistantMessage(answer);
+        saveMessage(fallback);
+        refreshPendingMessages();
+        invalidOutputFailureCounts.clear();
+        modelOutputRetryRequested = false;
+        finalAnswerPersisted = true;
+        agentState = AgentState.FINISHED;
+        sendAgentStatus(SseMessage.Type.AI_DONE, "天气查询已完成", true);
+        log.info("Published weather fallback answer because the model did not return usable final text");
+    }
+
+    private List<Message> sanitizeMessagesForModel(List<Message> messages) {
+        List<Message> sanitized = ToolMessageSequenceSanitizer.sanitize(messages);
+        if (sanitized.size() != messages.size()) {
+            log.warn("Removed incomplete tool-call sequence before model call: before={}, after={}",
+                    messages.size(), sanitized.size());
+        }
+        return sanitized;
+    }
+
+    private void appendRetryGuidance(ToolRetryDecision retryDecision) {
+        String retryPrompt = """
+                工具调用返回了可重试错误，这是第 %d/%d 次重试机会。
+                - 工具名称：%s
+                - 错误信息：%s
+                - 修正建议：%s
+                请不要重复完全相同的失败调用；如果仍缺少必要参数，先向用户澄清。
+                """.formatted(
+                retryDecision.retryTimes(),
+                retryDecision.maxRetryTimes(),
+                retryDecision.toolName(),
+                retryDecision.errorMessage(),
+                StringUtils.hasText(retryDecision.llmAdvice()) ? retryDecision.llmAdvice() : "请根据错误信息修正工具参数后再试。"
+        );
+        this.chatMemory.add(this.chatSessionId, new SystemMessage(retryPrompt));
+    }
+
+    private record ToolResultSnapshot(
+            boolean success,
+            boolean retryable,
+            String errorMessage,
+            String llmAdvice
+    ) {
+    }
+
+    private record ToolRetryDecision(
+            boolean retryableFailure,
+            boolean retryExhausted,
+            boolean nonRetryableFailure,
+            String toolName,
+            String errorMessage,
+            String llmAdvice,
+            int retryTimes,
+            int maxRetryTimes,
+            String message
+    ) {
+        static ToolRetryDecision none() {
+            return new ToolRetryDecision(false, false, false, "", "", "", 0, MAX_TOOL_RETRY_TIMES, "");
+        }
+
+        static ToolRetryDecision retryable(String toolName, String errorMessage, String llmAdvice,
+                                           int retryTimes, int maxRetryTimes) {
+            return new ToolRetryDecision(
+                    true,
+                    false,
+                    false,
+                    toolName,
+                    errorMessage,
+                    llmAdvice,
+                    retryTimes,
+                    maxRetryTimes,
+                    "tool=" + toolName + ", retry=" + retryTimes + "/" + maxRetryTimes + ", error=" + errorMessage
+            );
+        }
+
+        static ToolRetryDecision exhausted(String toolName, String errorMessage, String llmAdvice,
+                                           int retryTimes, int maxRetryTimes) {
+            return new ToolRetryDecision(
+                    true,
+                    true,
+                    false,
+                    toolName,
+                    errorMessage,
+                    llmAdvice,
+                    retryTimes,
+                    maxRetryTimes,
+                    "tool=" + toolName + ", retry exhausted=" + retryTimes + "/" + maxRetryTimes + ", error=" + errorMessage
+            );
+        }
+
+        static ToolRetryDecision nonRetryable(String message) {
+            return new ToolRetryDecision(false, false, true, "", "", "", 0, MAX_TOOL_RETRY_TIMES, message);
+        }
+
+        ToolRetryDecision merge(ToolRetryDecision other) {
+            if (other.retryExhausted || other.nonRetryableFailure) {
+                return other;
+            }
+            if (this.retryExhausted || this.nonRetryableFailure) {
+                return this;
+            }
+            if (other.retryableFailure) {
+                return other;
+            }
+            return this;
         }
     }
 

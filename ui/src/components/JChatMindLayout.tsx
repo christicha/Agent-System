@@ -6,11 +6,19 @@ import Content from "../layout/Content.tsx";
 import AgentChatView from "./views/AgentChatView.tsx";
 import KnowledgeBaseView from "./views/KnowledgeBaseView.tsx";
 
-export default function JChatMindLayout() {
+interface JChatMindLayoutProps {
+  currentUserEmail: string;
+  onLogout: () => Promise<void>;
+}
+
+export default function JChatMindLayout({
+  currentUserEmail,
+  onLogout,
+}: JChatMindLayoutProps) {
   return (
     <Layout>
       <Sidebar>
-        <SideMenu />
+        <SideMenu currentUserEmail={currentUserEmail} onLogout={onLogout} />
       </Sidebar>
       <Content>
         <Routes>

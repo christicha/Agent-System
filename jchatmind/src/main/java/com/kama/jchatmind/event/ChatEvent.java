@@ -9,4 +9,5 @@ public class ChatEvent {
     private String agentId;
     private String sessionId;
     private String userInput;
+    private String turnId;
 }

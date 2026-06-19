@@ -8,6 +8,8 @@ import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
+import java.util.concurrent.CompletableFuture;
+
 @Slf4j
 @Service
 public class EmailServiceImpl implements EmailService {
@@ -23,22 +25,22 @@ public class EmailServiceImpl implements EmailService {
 
     @Override
     @Async
-    public void sendEmailAsync(String to, String subject, String content) {
+    public CompletableFuture<Boolean> sendEmailAsync(String to, String subject, String content) {
         try {
-            // 创建邮件消息
             SimpleMailMessage message = new SimpleMailMessage();
             message.setTo(to);
             message.setSubject(subject);
             message.setText(content);
             message.setFrom(from);
 
-            // 发送邮件
             mailSender.send(message);
-
-            log.info("异步发送邮件成功，收件人: {}, 主题: {}", to, subject);
+            log.info("Async email sent successfully: to={}, subject={}", to, subject);
+            return CompletableFuture.completedFuture(true);
         } catch (Exception e) {
-            log.error("异步发送邮件失败，收件人: {}, 主题: {}, 错误: {}", to, subject, e.getMessage(), e);
+            log.error("Async email send failed: to={}, subject={}, error={}", to, subject, e.getMessage(), e);
+            CompletableFuture<Boolean> failed = new CompletableFuture<>();
+            failed.completeExceptionally(e);
+            return failed;
         }
     }
 }
-

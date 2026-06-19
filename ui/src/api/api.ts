@@ -1,4 +1,4 @@
-import { get, post, patch, del, BASE_URL } from "./http.ts";
+import { get, post, patch, del, BASE_URL, getAuthHeaders } from "./http.ts";
 import type { ChatMessageVO, MessageType } from "../types";
 
 // 类型定义
@@ -8,7 +8,88 @@ export interface ChatOptions {
   messageLength?: number;
 }
 
-export type ModelType = "deepseek-chat" | "glm-4.6";
+export type ModelType = string;
+
+export interface ChatModelVO {
+  id: string;
+  provider: string;
+  model: string;
+  label?: string;
+}
+
+export interface GetChatModelsResponse {
+  models: ChatModelVO[];
+}
+
+export interface AuthResponse {
+  userId: string;
+  email: string;
+  token: string;
+}
+
+export interface CurrentUserResponse {
+  userId: string;
+  email: string;
+}
+
+export interface SendEmailVerificationCodeResponse {
+  taskId: string;
+  email: string;
+}
+
+export interface LoginRequest {
+  email: string;
+  password: string;
+}
+
+export interface RegisterRequest {
+  email: string;
+  password: string;
+  verificationCode: string;
+}
+
+export interface EmailCodeLoginRequest {
+  email: string;
+  verificationCode: string;
+}
+
+export async function login(request: LoginRequest): Promise<AuthResponse> {
+  return post<AuthResponse>("/auth/login", request);
+}
+
+export async function register(request: RegisterRequest): Promise<AuthResponse> {
+  return post<AuthResponse>("/auth/register", request);
+}
+
+export async function sendRegisterEmailCode(
+  email: string,
+): Promise<SendEmailVerificationCodeResponse> {
+  return post<SendEmailVerificationCodeResponse>("/auth/register/email-code", {
+    email,
+  });
+}
+
+export async function sendLoginEmailCode(
+  email: string,
+): Promise<SendEmailVerificationCodeResponse> {
+  return post<SendEmailVerificationCodeResponse>("/auth/login/email-code", {
+    email,
+  });
+}
+
+export async function loginWithEmailCode(
+  request: EmailCodeLoginRequest,
+): Promise<AuthResponse> {
+  return post<AuthResponse>("/auth/login/email-code/verify", request);
+}
+
+export async function getCurrentUser(): Promise<CurrentUserResponse> {
+  return get<CurrentUserResponse>("/auth/me");
+}
+
+export async function logout(): Promise<void> {
+  return post<void>("/auth/logout");
+}
 
 export interface CreateAgentRequest {
   name: string;
@@ -49,6 +130,10 @@ export interface AgentVO {
 
 export interface GetAgentsResponse {
   agents: AgentVO[];
+}
+
+export async function getModels(): Promise<GetChatModelsResponse> {
+  return get<GetChatModelsResponse>("/models");
 }
 
 /**
@@ -331,6 +416,9 @@ export async function uploadDocument(
 
   const response = await fetch(`${BASE_URL}/documents/upload`, {
     method: "POST",
+    headers: {
+      ...getAuthHeaders(),
+    },
     body: formData,
   });
 

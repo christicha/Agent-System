@@ -18,10 +18,10 @@
         metadata,created_at,updated_at
     </sql>
 
-    <insert id="insert" parameterType="com.kama.jchatmind.model.entity.ChatSession"
-            keyColumn="id" keyProperty="id" useGeneratedKeys="true">
+    <insert id="insert" parameterType="com.kama.jchatmind.model.entity.ChatSession">
         INSERT INTO chat_session
         (
+            id,
             agent_id,
             title,
             metadata,
@@ -30,6 +30,7 @@
         )
         VALUES
             (
+                CAST(#{id} AS uuid),
                 CAST(#{agentId} AS uuid),
                 #{title},
                 CAST(#{metadata} AS jsonb),
@@ -50,6 +51,20 @@
         WHERE id = CAST(#{id} AS uuid)
     </select>
 
+    <select id="selectByIdAndUserId" resultMap="BaseResultMap">
+        SELECT
+            cs.id,
+            cs.agent_id,
+            cs.title,
+            cs.metadata::text AS metadata,
+            cs.created_at,
+            cs.updated_at
+        FROM chat_session cs
+        JOIN agent a ON a.id = cs.agent_id
+        WHERE cs.id = CAST(#{id} AS uuid)
+          AND a.user_id = CAST(#{userId} AS uuid)
+    </select>
+
     <select id="selectAll" resultMap="BaseResultMap">
         SELECT
             id,
@@ -60,6 +75,20 @@
             updated_at
         FROM chat_session
         ORDER BY updated_at DESC
+    </select>
+
+    <select id="selectAllByUserId" resultMap="BaseResultMap">
+        SELECT
+            cs.id,
+            cs.agent_id,
+            cs.title,
+            cs.metadata::text AS metadata,
+            cs.created_at,
+            cs.updated_at
+        FROM chat_session cs
+        JOIN agent a ON a.id = cs.agent_id
+        WHERE a.user_id = CAST(#{userId} AS uuid)
+        ORDER BY cs.updated_at DESC
     </select>
 
     <select id="selectByAgentId" resultMap="BaseResultMap">
@@ -75,8 +104,31 @@
         ORDER BY updated_at DESC
     </select>
 
+    <select id="selectByAgentIdAndUserId" resultMap="BaseResultMap">
+        SELECT
+            cs.id,
+            cs.agent_id,
+            cs.title,
+            cs.metadata::text AS metadata,
+            cs.created_at,
+            cs.updated_at
+        FROM chat_session cs
+        JOIN agent a ON a.id = cs.agent_id
+        WHERE cs.agent_id = CAST(#{agentId} AS uuid)
+          AND a.user_id = CAST(#{userId} AS uuid)
+        ORDER BY cs.updated_at DESC
+    </select>
+
     <delete id="deleteById">
         DELETE FROM chat_session WHERE id = CAST(#{id} AS uuid)
+    </delete>
+
+    <delete id="deleteByIdAndUserId">
+        DELETE FROM chat_session cs
+        USING agent a
+        WHERE cs.id = CAST(#{id} AS uuid)
+          AND a.id = cs.agent_id
+          AND a.user_id = CAST(#{userId} AS uuid)
     </delete>
 
     <update id="updateById" parameterType="com.kama.jchatmind.model.entity.ChatSession">
@@ -94,5 +146,25 @@
             updated_at = NOW()
         </set>
         WHERE id = CAST(#{id} AS uuid)
+    </update>
+
+    <update id="updateByIdAndUserId">
+        UPDATE chat_session cs
+        <set>
+            <if test="chatSession.agentId != null">
+                agent_id = CAST(#{chatSession.agentId} AS uuid),
+            </if>
+            <if test="chatSession.title != null">
+                title = #{chatSession.title},
+            </if>
+            <if test="chatSession.metadata != null">
+                metadata = CAST(#{chatSession.metadata} AS jsonb),
+            </if>
+            updated_at = NOW()
+        </set>
+        FROM agent a
+        WHERE cs.id = CAST(#{chatSession.id} AS uuid)
+          AND a.id = cs.agent_id
+          AND a.user_id = CAST(#{userId} AS uuid)
     </update>
 </mapper>

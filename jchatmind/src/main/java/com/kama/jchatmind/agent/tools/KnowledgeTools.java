@@ -21,7 +21,7 @@ public class KnowledgeTools implements Tool {
 
     @Override
     public String getDescription() {
-        return "用于从知识库执行语义检索（RAG）。输入知识库 ID 和查询文本，返回与查询最相关的内容片段。";
+        return "Search the configured knowledge base and return relevant chunks.";
     }
 
     @Override
@@ -29,12 +29,32 @@ public class KnowledgeTools implements Tool {
         return ToolType.FIXED;
     }
 
+    @Override
+    public String getFeedbackValidationStrategy() {
+        return "Verify that the knowledge base id and query are present, then require non-empty reranked RAG chunks.";
+    }
+
     @org.springframework.ai.tool.annotation.Tool(
             name = "KnowledgeTool",
-            description = "从指定知识库中执行相似性检索（RAG）。参数为知识库 ID（kbsId）和查询文本（query），返回与查询最相关的知识片段。"
+            description = "Search a knowledge base. Parameters: kbsId and query. Returns structured ToolResult."
     )
-    public String knowledgeQuery(String kbsId, String query) {
-        List<String> strings = ragService.similaritySearch(kbsId, query);
-        return String.join("\n", strings);
+    public ToolResult<String> knowledgeQuery(String kbsId, String query) {
+        if (kbsId == null || kbsId.isBlank()) {
+            return ToolResult.failure("Knowledge base id cannot be empty", true,
+                    "Ask the user which knowledge base should be searched.");
+        }
+        if (query == null || query.isBlank()) {
+            return ToolResult.failure("Query cannot be empty", true,
+                    "Ask the user to provide a concrete search query.");
+        }
+        List<String> chunks = ragService.similaritySearch(kbsId, query);
+        if (chunks.isEmpty()) {
+            return ToolResult.failure("No relevant knowledge chunks found", true,
+                    "Try a more specific query or confirm the knowledge base contains relevant documents.");
+        }
+        return validateFeedback(ToolResult.success(
+                String.join("\n", chunks),
+                "RAG returned non-empty top chunks after hybrid retrieval and reranking."
+        ));
     }
 }

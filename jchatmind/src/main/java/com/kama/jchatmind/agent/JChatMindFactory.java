@@ -1,6 +1,8 @@
 package com.kama.jchatmind.agent;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.kama.jchatmind.agent.context.ConversationContextBuilder;
+import com.kama.jchatmind.agent.tools.ScopedKnowledgeTool;
 import com.kama.jchatmind.agent.tools.Tool;
 import com.kama.jchatmind.config.ChatClientRegistry;
 import com.kama.jchatmind.converter.AgentConverter;
@@ -14,6 +16,7 @@ import com.kama.jchatmind.model.dto.KnowledgeBaseDTO;
 import com.kama.jchatmind.model.entity.Agent;
 import com.kama.jchatmind.model.entity.KnowledgeBase;
 import com.kama.jchatmind.service.ChatMessageFacadeService;
+import com.kama.jchatmind.service.RagService;
 import com.kama.jchatmind.service.SseService;
 import com.kama.jchatmind.service.ToolFacadeService;
 import org.slf4j.Logger;
@@ -43,10 +46,10 @@ public class JChatMindFactory {
     private final ToolFacadeService toolFacadeService;
     private final ChatMessageFacadeService chatMessageFacadeService;
     private final ChatMessageConverter chatMessageConverter;
+    private final RagService ragService;
+    private final ConversationContextBuilder conversationContextBuilder;
 
     // 运行时 Agent 配置
-    private AgentDTO agentConfig;
-
     public JChatMindFactory(
             ChatClientRegistry chatClientRegistry,
             SseService sseService,
@@ -56,7 +59,9 @@ public class JChatMindFactory {
             KnowledgeBaseConverter knowledgeBaseConverter,
             ToolFacadeService toolFacadeService,
             ChatMessageFacadeService chatMessageFacadeService,
-            ChatMessageConverter chatMessageConverter
+            ChatMessageConverter chatMessageConverter,
+            RagService ragService,
+            ConversationContextBuilder conversationContextBuilder
     ) {
         this.chatClientRegistry = chatClientRegistry;
         this.sseService = sseService;
@@ -67,6 +72,8 @@ public class JChatMindFactory {
         this.toolFacadeService = toolFacadeService;
         this.chatMessageFacadeService = chatMessageFacadeService;
         this.chatMessageConverter = chatMessageConverter;
+        this.ragService = ragService;
+        this.conversationContextBuilder = conversationContextBuilder;
     }
 
     private Agent loadAgent(String agentId) {
@@ -76,61 +83,39 @@ public class JChatMindFactory {
     /**
      * 将数据库中存储的记忆恢复成 List<Message> 结构
      */
-    private List<Message> loadMemory(String chatSessionId) {
+    private List<Message> loadMemory(AgentDTO agentConfig, String chatSessionId, String currentUserInput) {
         int messageLength = agentConfig.getChatOptions().getMessageLength();
-        List<ChatMessageDTO> chatMessages = chatMessageFacadeService.getChatMessagesBySessionIdRecently(chatSessionId, messageLength);
-        List<Message> memory = new ArrayList<>();
-        for (ChatMessageDTO chatMessageDTO : chatMessages) {
-            switch (chatMessageDTO.getRole()) {
-                case SYSTEM:
-                    if (!StringUtils.hasLength(chatMessageDTO.getContent())) continue;
-                    memory.add(0, new SystemMessage(chatMessageDTO.getContent()));
-                    break;
-                case USER:
-                    if (!StringUtils.hasLength(chatMessageDTO.getContent())) continue;
-                    memory.add(new UserMessage(chatMessageDTO.getContent()));
-                    break;
-                case ASSISTANT:
-                    memory.add(AssistantMessage.builder()
-                            .content(chatMessageDTO.getContent())
-                            .toolCalls(chatMessageDTO.getMetadata()
-                                    .getToolCalls())
-                            .build());
-                    break;
-                case TOOL:
-                    memory.add(ToolResponseMessage.builder()
-                            .responses(List.of(chatMessageDTO
-                                    .getMetadata()
-                                    .getToolResponse()))
-                            .build());
-                    break;
-                default:
-                    log.error("不支持的 Message 类型: {}, content = {}",
-                            chatMessageDTO.getRole().getRole(),
-                            chatMessageDTO.getContent()
-                    );
-                    throw new IllegalStateException("不支持的 Message 类型");
-            }
+        List<Message> memory = conversationContextBuilder.build(chatSessionId, messageLength);
+        if (StringUtils.hasText(currentUserInput) && !endsWithUserInput(memory, currentUserInput)) {
+            memory.add(new UserMessage(currentUserInput));
         }
         return memory;
     }
 
+    private boolean endsWithUserInput(List<Message> memory, String currentUserInput) {
+        if (memory.isEmpty()) {
+            return false;
+        }
+        Message lastMessage = memory.get(memory.size() - 1);
+        return lastMessage instanceof UserMessage userMessage
+                && currentUserInput.equals(userMessage.getText());
+    }
+
     private AgentDTO toAgentConfig(Agent agent) {
         try {
-            agentConfig = agentConverter.toDTO(agent);
-            return agentConfig;
+            return agentConverter.toDTO(agent);
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("解析 Agent 配置失败", e);
         }
     }
 
-    private List<KnowledgeBaseDTO> resolveRuntimeKnowledgeBases(AgentDTO agentConfig) {
+    private List<KnowledgeBaseDTO> resolveRuntimeKnowledgeBases(AgentDTO agentConfig, String userId) {
         List<String> allowedKbIds = agentConfig.getAllowedKbs();
         if (allowedKbIds == null || allowedKbIds.isEmpty()) {
             return Collections.emptyList();
         }
 
-        List<KnowledgeBase> knowledgeBases = knowledgeBaseMapper.selectByIdBatch(allowedKbIds);
+        List<KnowledgeBase> knowledgeBases = knowledgeBaseMapper.selectByIdBatchAndUserId(allowedKbIds, userId);
         if (knowledgeBases.isEmpty()) {
             return Collections.emptyList();
         }
@@ -148,7 +133,13 @@ public class JChatMindFactory {
 
     private List<Tool> resolveRuntimeTools(AgentDTO agentConfig) {
         // 固定工具（系统强制）
-        List<Tool> runtimeTools = new ArrayList<>(toolFacadeService.getFixedTools());
+        List<Tool> runtimeTools = toolFacadeService.getFixedTools()
+                .stream()
+                .filter(tool -> !"KnowledgeTool".equals(tool.getName()))
+                .filter(tool -> !"directAnswer".equals(tool.getName()))
+                .filter(tool -> !"terminate".equals(tool.getName()))
+                .collect(Collectors.toCollection(ArrayList::new));
+        runtimeTools.add(new ScopedKnowledgeTool(ragService, agentConfig.getAllowedKbs()));
 
         // 可选工具（按 Agent 配置）
         List<String> allowedToolNames = agentConfig.getAllowedTools();
@@ -195,10 +186,12 @@ public class JChatMindFactory {
 
     private JChatMind buildAgentRuntime(
             Agent agent,
+            AgentDTO agentConfig,
             List<Message> memory,
             List<KnowledgeBaseDTO> knowledgeBases,
             List<ToolCallback> toolCallbacks,
-            String chatSessionId
+            String chatSessionId,
+            String turnId
     ) {
         ChatClient chatClient = chatClientRegistry.get(agent.getModel());
         if (Objects.isNull(chatClient)) {
@@ -215,6 +208,7 @@ public class JChatMindFactory {
                 toolCallbacks,
                 knowledgeBases,
                 chatSessionId,
+                turnId,
                 sseService,
                 chatMessageFacadeService,
                 chatMessageConverter
@@ -224,13 +218,13 @@ public class JChatMindFactory {
     /**
      * 创建一个 JChatMind 实例
      */
-    public JChatMind create(String agentId, String chatSessionId) {
+    public JChatMind create(String agentId, String chatSessionId, String currentUserInput, String turnId) {
         Agent agent = loadAgent(agentId);
         AgentDTO agentConfig = toAgentConfig(agent);
-        List<Message> memory = loadMemory(chatSessionId);
+        List<Message> memory = loadMemory(agentConfig, chatSessionId, currentUserInput);
 
         // 解析 agent 的支持的知识库
-        List<KnowledgeBaseDTO> knowledgeBases = resolveRuntimeKnowledgeBases(agentConfig);
+        List<KnowledgeBaseDTO> knowledgeBases = resolveRuntimeKnowledgeBases(agentConfig, agent.getUserId());
         // 解析 agent 支持的工具调用
         List<Tool> runtimeTools = resolveRuntimeTools(agentConfig);
         // 将工具调用转换成 ToolCallback 的形式
@@ -238,10 +232,12 @@ public class JChatMindFactory {
 
         return buildAgentRuntime(
                 agent,
+                agentConfig,
                 memory,
                 knowledgeBases,
                 toolCallbacks,
-                chatSessionId
+                chatSessionId,
+                turnId
         );
     }
 }

@@ -1,6 +1,7 @@
 package com.kama.jchatmind.agent.tools.test;
 
 import com.kama.jchatmind.agent.tools.Tool;
+import com.kama.jchatmind.agent.tools.ToolResult;
 import com.kama.jchatmind.agent.tools.ToolType;
 import org.springframework.stereotype.Component;
 
@@ -16,7 +17,7 @@ public class DateTool implements Tool {
 
     @Override
     public String getDescription() {
-        return "获取当前的日期";
+        return "Get current date.";
     }
 
     @Override
@@ -24,8 +25,16 @@ public class DateTool implements Tool {
         return ToolType.FIXED;
     }
 
-    @org.springframework.ai.tool.annotation.Tool(name = "getDate", description = "获取当前的日期")
-    public String getDate() {
-        return LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
+    @Override
+    public String getFeedbackValidationStrategy() {
+        return "Verify that the returned date uses yyyy-MM-dd format.";
+    }
+
+    @org.springframework.ai.tool.annotation.Tool(name = "getDate", description = "获取当前日期")
+    public ToolResult<String> getDate() {
+        return validateFeedback(ToolResult.success(
+                LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd")),
+                "Date formatted as yyyy-MM-dd."
+        ));
     }
 }

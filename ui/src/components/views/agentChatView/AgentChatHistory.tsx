@@ -190,6 +190,8 @@ const AgentChatHistory: React.FC<AgentChatHistoryProps> = ({
         return "思考中";
       case "AI_EXECUTING":
         return "执行中";
+      case "AI_ERROR":
+        return "执行失败";
       default:
         return "处理中";
     }

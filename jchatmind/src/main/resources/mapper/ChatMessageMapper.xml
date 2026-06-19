@@ -10,33 +10,43 @@
         <result property="role" column="role" jdbcType="VARCHAR"/>
         <result property="content" column="content" jdbcType="VARCHAR"/>
         <result property="metadata" column="metadata" jdbcType="VARCHAR"/>
+        <result property="turnId" column="turn_id" jdbcType="VARCHAR"/>
+        <result property="messageType" column="message_type" jdbcType="VARCHAR"/>
+        <result property="includeInContext" column="include_in_context" jdbcType="BOOLEAN"/>
         <result property="createdAt" column="created_at" jdbcType="TIMESTAMP"/>
         <result property="updatedAt" column="updated_at" jdbcType="TIMESTAMP"/>
     </resultMap>
 
     <sql id="Base_Column_List">
         id,session_id,role,
-        content,metadata,created_at,
+        content,metadata,turn_id,message_type,include_in_context,created_at,
         updated_at
     </sql>
 
-    <insert id="insert" parameterType="com.kama.jchatmind.model.entity.ChatMessage"
-            keyColumn="id" keyProperty="id" useGeneratedKeys="true">
+    <insert id="insert" parameterType="com.kama.jchatmind.model.entity.ChatMessage">
         INSERT INTO chat_message
         (
+            id,
             session_id,
             role,
             content,
             metadata,
+            turn_id,
+            message_type,
+            include_in_context,
             created_at,
             updated_at
         )
         VALUES
             (
+                CAST(#{id} AS uuid),
                 CAST(#{sessionId} AS uuid),
                 #{role},
                 #{content},
                 CAST(#{metadata} AS jsonb),
+                CAST(#{turnId} AS uuid),
+                #{messageType},
+                #{includeInContext},
                 #{createdAt},
                 #{updatedAt}
             )
@@ -49,10 +59,32 @@
             role,
             content,
             metadata::text AS metadata,
+            turn_id,
+            message_type,
+            include_in_context,
             created_at,
             updated_at
         FROM chat_message
         WHERE id = CAST(#{id} AS uuid)
+    </select>
+
+    <select id="selectByIdAndUserId" resultMap="BaseResultMap">
+        SELECT
+            cm.id,
+            cm.session_id,
+            cm.role,
+            cm.content,
+            cm.metadata::text AS metadata,
+            cm.turn_id,
+            cm.message_type,
+            cm.include_in_context,
+            cm.created_at,
+            cm.updated_at
+        FROM chat_message cm
+        JOIN chat_session cs ON cs.id = cm.session_id
+        JOIN agent a ON a.id = cs.agent_id
+        WHERE cm.id = CAST(#{id} AS uuid)
+          AND a.user_id = CAST(#{userId} AS uuid)
     </select>
 
     <select id="selectBySessionId" resultMap="BaseResultMap">
@@ -62,6 +94,9 @@
             role,
             content,
             metadata::text AS metadata,
+            turn_id,
+            message_type,
+            include_in_context,
             created_at,
             updated_at
         FROM chat_message
@@ -69,22 +104,106 @@
         ORDER BY created_at ASC
     </select>
 
+    <select id="selectBySessionIdAndUserId" resultMap="BaseResultMap">
+        SELECT
+            cm.id,
+            cm.session_id,
+            cm.role,
+            cm.content,
+            cm.metadata::text AS metadata,
+            cm.turn_id,
+            cm.message_type,
+            cm.include_in_context,
+            cm.created_at,
+            cm.updated_at
+        FROM chat_message cm
+        JOIN chat_session cs ON cs.id = cm.session_id
+        JOIN agent a ON a.id = cs.agent_id
+        WHERE cm.session_id = CAST(#{sessionId} AS uuid)
+          AND a.user_id = CAST(#{userId} AS uuid)
+        ORDER BY cm.created_at ASC
+    </select>
+
     <select id="selectBySessionIdRecently" resultMap="BaseResultMap">
-        SELECT id,
-               session_id,
-               role,
-               content,
-               metadata::text AS metadata,
-               created_at,
-               updated_at
-        FROM chat_message
-        WHERE session_id = CAST(#{sessionId} AS uuid)
-        ORDER BY created_at
-        LIMIT #{limit}
+        SELECT recent.id,
+               recent.session_id,
+               recent.role,
+               recent.content,
+               recent.metadata::text AS metadata,
+               recent.turn_id,
+               recent.message_type,
+               recent.include_in_context,
+               recent.created_at,
+               recent.updated_at
+        FROM (
+            SELECT id,
+                   session_id,
+                   role,
+                   content,
+                   metadata,
+                   turn_id,
+                   message_type,
+                   include_in_context,
+                   created_at,
+                   updated_at
+            FROM chat_message
+            WHERE session_id = CAST(#{sessionId} AS uuid)
+            ORDER BY created_at DESC, id DESC
+            LIMIT #{limit}
+        ) recent
+        ORDER BY recent.created_at ASC, recent.id ASC
+    </select>
+
+    <select id="selectContextBySessionIdRecently" resultMap="BaseResultMap">
+        SELECT recent.id,
+               recent.session_id,
+               recent.role,
+               recent.content,
+               recent.metadata::text AS metadata,
+               recent.turn_id,
+               recent.message_type,
+               recent.include_in_context,
+               recent.created_at,
+               recent.updated_at
+        FROM (
+            SELECT id,
+                   session_id,
+                   role,
+                   content,
+                   metadata,
+                   turn_id,
+                   message_type,
+                   include_in_context,
+                   created_at,
+                   updated_at
+            FROM chat_message
+            WHERE session_id = CAST(#{sessionId} AS uuid)
+              AND include_in_context = TRUE
+              AND EXISTS (
+                  SELECT 1
+                  FROM chat_message final_message
+                  WHERE final_message.session_id = chat_message.session_id
+                    AND final_message.turn_id = chat_message.turn_id
+                    AND final_message.message_type = 'FINAL_ANSWER'
+                    AND final_message.include_in_context = TRUE
+              )
+            ORDER BY created_at DESC, id DESC
+            LIMIT #{limit}
+        ) recent
+        ORDER BY recent.created_at ASC, recent.id ASC
     </select>
 
     <delete id="deleteById">
         DELETE FROM chat_message WHERE id = CAST(#{id} AS uuid)
+    </delete>
+
+    <delete id="deleteByIdAndUserId">
+        DELETE FROM chat_message cm
+        USING chat_session cs, agent a
+        WHERE cm.id = CAST(#{id} AS uuid)
+          AND cs.id = cm.session_id
+          AND a.id = cs.agent_id
+          AND a.user_id = CAST(#{userId} AS uuid)
     </delete>
 
     <update id="updateById" parameterType="com.kama.jchatmind.model.entity.ChatMessage">
@@ -102,8 +221,50 @@
             <if test="metadata != null">
                 metadata = CAST(#{metadata} AS jsonb),
             </if>
+            <if test="turnId != null">
+                turn_id = CAST(#{turnId} AS uuid),
+            </if>
+            <if test="messageType != null">
+                message_type = #{messageType},
+            </if>
+            <if test="includeInContext != null">
+                include_in_context = #{includeInContext},
+            </if>
             updated_at = NOW()
         </set>
         WHERE id = CAST(#{id} AS uuid)
+    </update>
+
+    <update id="updateByIdAndUserId">
+        UPDATE chat_message cm
+        <set>
+            <if test="chatMessage.sessionId != null">
+                session_id = CAST(#{chatMessage.sessionId} AS uuid),
+            </if>
+            <if test="chatMessage.role != null">
+                role = #{chatMessage.role},
+            </if>
+            <if test="chatMessage.content != null">
+                content = #{chatMessage.content},
+            </if>
+            <if test="chatMessage.metadata != null">
+                metadata = CAST(#{chatMessage.metadata} AS jsonb),
+            </if>
+            <if test="chatMessage.turnId != null">
+                turn_id = CAST(#{chatMessage.turnId} AS uuid),
+            </if>
+            <if test="chatMessage.messageType != null">
+                message_type = #{chatMessage.messageType},
+            </if>
+            <if test="chatMessage.includeInContext != null">
+                include_in_context = #{chatMessage.includeInContext},
+            </if>
+            updated_at = NOW()
+        </set>
+        FROM chat_session cs, agent a
+        WHERE cm.id = CAST(#{chatMessage.id} AS uuid)
+          AND cs.id = cm.session_id
+          AND a.id = cs.agent_id
+          AND a.user_id = CAST(#{userId} AS uuid)
     </update>
 </mapper>

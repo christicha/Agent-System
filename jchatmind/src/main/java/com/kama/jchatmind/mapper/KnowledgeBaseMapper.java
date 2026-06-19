@@ -2,6 +2,7 @@ package com.kama.jchatmind.mapper;
 
 import com.kama.jchatmind.model.entity.KnowledgeBase;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
 
 import java.util.List;
 
@@ -17,11 +18,21 @@ public interface KnowledgeBaseMapper {
 
     KnowledgeBase selectById(String id);
 
+    KnowledgeBase selectByIdAndUserId(@Param("id") String id, @Param("userId") String userId);
+
     List<KnowledgeBase> selectAll();
 
-    List<KnowledgeBase> selectByIdBatch(List<String> ids);
+    List<KnowledgeBase> selectAllByUserId(@Param("userId") String userId);
+
+    List<KnowledgeBase> selectByIdBatch(@Param("ids") List<String> ids);
+
+    List<KnowledgeBase> selectByIdBatchAndUserId(@Param("ids") List<String> ids, @Param("userId") String userId);
 
     int deleteById(String id);
 
+    int deleteByIdAndUserId(@Param("id") String id, @Param("userId") String userId);
+
     int updateById(KnowledgeBase knowledgeBase);
+
+    int updateByIdAndUserId(@Param("knowledgeBase") KnowledgeBase knowledgeBase, @Param("userId") String userId);
 }

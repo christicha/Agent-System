@@ -2,6 +2,7 @@ package com.kama.jchatmind.mapper;
 
 import com.kama.jchatmind.model.entity.Document;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
 
 import java.util.List;
 
@@ -17,11 +18,21 @@ public interface DocumentMapper {
 
     Document selectById(String id);
 
+    Document selectByIdAndUserId(@Param("id") String id, @Param("userId") String userId);
+
     List<Document> selectAll();
+
+    List<Document> selectAllByUserId(@Param("userId") String userId);
 
     List<Document> selectByKbId(String kbId);
 
+    List<Document> selectByKbIdAndUserId(@Param("kbId") String kbId, @Param("userId") String userId);
+
     int deleteById(String id);
 
+    int deleteByIdAndUserId(@Param("id") String id, @Param("userId") String userId);
+
     int updateById(Document document);
+
+    int updateByIdAndUserId(@Param("document") Document document, @Param("userId") String userId);
 }

@@ -1,8 +1,10 @@
 package com.kama.jchatmind.service.impl;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.kama.jchatmind.auth.CurrentUser;
 import com.kama.jchatmind.converter.ChatSessionConverter;
 import com.kama.jchatmind.exception.BizException;
+import com.kama.jchatmind.mapper.AgentMapper;
 import com.kama.jchatmind.mapper.ChatSessionMapper;
 import com.kama.jchatmind.model.dto.ChatSessionDTO;
 import com.kama.jchatmind.model.entity.ChatSession;
@@ -19,6 +21,7 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 @Service
 @AllArgsConstructor
@@ -26,15 +29,16 @@ public class ChatSessionFacadeServiceImpl implements ChatSessionFacadeService {
 
     private final ChatSessionMapper chatSessionMapper;
     private final ChatSessionConverter chatSessionConverter;
+    private final AgentMapper agentMapper;
+    private final CurrentUser currentUser;
 
     @Override
     public GetChatSessionsResponse getChatSessions() {
-        List<ChatSession> chatSessions = chatSessionMapper.selectAll();
+        List<ChatSession> chatSessions = chatSessionMapper.selectAllByUserId(requireCurrentUserId());
         List<ChatSessionVO> result = new ArrayList<>();
         for (ChatSession chatSession : chatSessions) {
             try {
-                ChatSessionVO vo = chatSessionConverter.toVO(chatSession);
-                result.add(vo);
+                result.add(chatSessionConverter.toVO(chatSession));
             } catch (JsonProcessingException e) {
                 throw new RuntimeException(e);
             }
@@ -46,28 +50,28 @@ public class ChatSessionFacadeServiceImpl implements ChatSessionFacadeService {
 
     @Override
     public GetChatSessionResponse getChatSession(String chatSessionId) {
-        ChatSession chatSession = chatSessionMapper.selectById(chatSessionId);
-        if (chatSession != null) {
-            try {
-                ChatSessionVO vo = chatSessionConverter.toVO(chatSession);
-                return GetChatSessionResponse.builder()
-                        .chatSession(vo)
-                        .build();
-            } catch (JsonProcessingException e) {
-                throw new RuntimeException(e);
-            }
+        ChatSession chatSession = chatSessionMapper.selectByIdAndUserId(chatSessionId, requireCurrentUserId());
+        if (chatSession == null) {
+            throw new BizException("Chat session does not exist or is not accessible: " + chatSessionId);
         }
-        throw new BizException("聊天会话不存在: " + chatSessionId);
+        try {
+            return GetChatSessionResponse.builder()
+                    .chatSession(chatSessionConverter.toVO(chatSession))
+                    .build();
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
     }
 
     @Override
     public GetChatSessionsResponse getChatSessionsByAgentId(String agentId) {
-        List<ChatSession> chatSessions = chatSessionMapper.selectByAgentId(agentId);
+        String userId = requireCurrentUserId();
+        validateAgentBelongsToCurrentUser(agentId, userId);
+        List<ChatSession> chatSessions = chatSessionMapper.selectByAgentIdAndUserId(agentId, userId);
         List<ChatSessionVO> result = new ArrayList<>();
         for (ChatSession chatSession : chatSessions) {
             try {
-                ChatSessionVO vo = chatSessionConverter.toVO(chatSession);
-                result.add(vo);
+                result.add(chatSessionConverter.toVO(chatSession));
             } catch (JsonProcessingException e) {
                 throw new RuntimeException(e);
             }
@@ -80,76 +84,86 @@ public class ChatSessionFacadeServiceImpl implements ChatSessionFacadeService {
     @Override
     public CreateChatSessionResponse createChatSession(CreateChatSessionRequest request) {
         try {
-            // 将 CreateChatSessionRequest 转换为 ChatSessionDTO
             ChatSessionDTO chatSessionDTO = chatSessionConverter.toDTO(request);
-            
-            // 将 ChatSessionDTO 转换为 ChatSession 实体
+            validateAgentBelongsToCurrentUser(chatSessionDTO.getAgentId(), requireCurrentUserId());
+
             ChatSession chatSession = chatSessionConverter.toEntity(chatSessionDTO);
-            
-            // 设置创建时间和更新时间
+            chatSession.setId(UUID.randomUUID().toString());
             LocalDateTime now = LocalDateTime.now();
             chatSession.setCreatedAt(now);
             chatSession.setUpdatedAt(now);
-            
-            // 插入数据库，ID 由数据库自动生成
+
             int result = chatSessionMapper.insert(chatSession);
             if (result <= 0) {
-                throw new BizException("创建聊天会话失败");
+                throw new BizException("Failed to create chat session");
             }
-            
-            // 返回生成的 chatSessionId
+            if (chatSessionMapper.selectById(chatSession.getId()) == null) {
+                throw new BizException("Chat session insert was not persisted: " + chatSession.getId());
+            }
+
             return CreateChatSessionResponse.builder()
                     .chatSessionId(chatSession.getId())
                     .build();
         } catch (JsonProcessingException e) {
-            throw new BizException("创建聊天会话时发生序列化错误: " + e.getMessage());
+            throw new BizException("Failed to serialize chat session: " + e.getMessage());
         }
     }
 
     @Override
     public void deleteChatSession(String chatSessionId) {
-        ChatSession chatSession = chatSessionMapper.selectById(chatSessionId);
+        String userId = requireCurrentUserId();
+        ChatSession chatSession = chatSessionMapper.selectByIdAndUserId(chatSessionId, userId);
         if (chatSession == null) {
-            throw new BizException("聊天会话不存在: " + chatSessionId);
+            throw new BizException("Chat session does not exist or is not accessible: " + chatSessionId);
         }
-        
-        int result = chatSessionMapper.deleteById(chatSessionId);
+
+        int result = chatSessionMapper.deleteByIdAndUserId(chatSessionId, userId);
         if (result <= 0) {
-            throw new BizException("删除聊天会话失败");
+            throw new BizException("Failed to delete chat session");
         }
     }
 
     @Override
     public void updateChatSession(String chatSessionId, UpdateChatSessionRequest request) {
         try {
-            // 查询现有的聊天会话
-            ChatSession existingChatSession = chatSessionMapper.selectById(chatSessionId);
+            String userId = requireCurrentUserId();
+            ChatSession existingChatSession = chatSessionMapper.selectByIdAndUserId(chatSessionId, userId);
             if (existingChatSession == null) {
-                throw new BizException("聊天会话不存在: " + chatSessionId);
+                throw new BizException("Chat session does not exist or is not accessible: " + chatSessionId);
             }
-            
-            // 将现有 ChatSession 转换为 ChatSessionDTO
+
             ChatSessionDTO chatSessionDTO = chatSessionConverter.toDTO(existingChatSession);
-            
-            // 使用 UpdateChatSessionRequest 更新 ChatSessionDTO
             chatSessionConverter.updateDTOFromRequest(chatSessionDTO, request);
-            
-            // 将更新后的 ChatSessionDTO 转换回 ChatSession 实体
             ChatSession updatedChatSession = chatSessionConverter.toEntity(chatSessionDTO);
-            
-            // 保留原有的 ID、agentId 和创建时间
+
             updatedChatSession.setId(existingChatSession.getId());
             updatedChatSession.setAgentId(existingChatSession.getAgentId());
             updatedChatSession.setCreatedAt(existingChatSession.getCreatedAt());
             updatedChatSession.setUpdatedAt(LocalDateTime.now());
-            
-            // 更新数据库
-            int result = chatSessionMapper.updateById(updatedChatSession);
+
+            int result = chatSessionMapper.updateByIdAndUserId(updatedChatSession, userId);
             if (result <= 0) {
-                throw new BizException("更新聊天会话失败");
+                throw new BizException("Failed to update chat session");
             }
         } catch (JsonProcessingException e) {
-            throw new BizException("更新聊天会话时发生序列化错误: " + e.getMessage());
+            throw new BizException("Failed to serialize chat session: " + e.getMessage());
         }
+    }
+
+    private void validateAgentBelongsToCurrentUser(String agentId, String userId) {
+        if (agentId == null || agentId.isBlank()) {
+            throw new BizException("Agent cannot be empty");
+        }
+        if (agentMapper.selectByIdAndUserId(agentId, userId) == null) {
+            throw new BizException("Agent does not exist or is not accessible: " + agentId);
+        }
+    }
+
+    private String requireCurrentUserId() {
+        String userId = currentUser.getUserId();
+        if (userId == null || userId.isBlank()) {
+            throw new BizException("User is not logged in");
+        }
+        return userId;
     }
 }

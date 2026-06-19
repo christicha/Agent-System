@@ -12,7 +12,7 @@ public class TerminateTool implements Tool {
 
     @Override
     public String getDescription() {
-        return "跳出 Agent Loop 的工具";
+        return "Terminate the agent loop when the task is complete.";
     }
 
     @Override
@@ -20,6 +20,13 @@ public class TerminateTool implements Tool {
         return ToolType.FIXED;
     }
 
-    @org.springframework.ai.tool.annotation.Tool(name = "terminate", description = "如果你觉得当前所有的任务已经执行完毕了，就执行这个工具调用")
-    public void terminate() {}
+    @Override
+    public String getFeedbackValidationStrategy() {
+        return "Return a termination signal only after the agent task is complete.";
+    }
+
+    @org.springframework.ai.tool.annotation.Tool(name = "terminate", description = "任务已经完成时调用该工具")
+    public ToolResult<String> terminate() {
+        return validateFeedback(ToolResult.success("Agent loop can terminate.", "Termination signal created."));
+    }
 }
