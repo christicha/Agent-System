@@ -35,4 +35,12 @@ public interface DocumentMapper {
     int updateById(Document document);
 
     int updateByIdAndUserId(@Param("document") Document document, @Param("userId") String userId);
+
+    int updateIndexStatus(
+            @Param("id") String id,
+            @Param("status") String status,
+            @Param("progress") Integer progress,
+            @Param("errorMessage") String errorMessage,
+            @Param("processedAt") java.time.LocalDateTime processedAt
+    );
 }

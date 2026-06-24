@@ -1,6 +1,7 @@
 package com.kama.jchatmind.service.impl;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.kama.jchatmind.agent.context.ConversationContextCache;
 import com.kama.jchatmind.auth.CurrentUser;
 import com.kama.jchatmind.converter.ChatMessageConverter;
 import com.kama.jchatmind.event.ChatEvent;
@@ -21,7 +22,10 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 
@@ -34,12 +38,33 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
     private final ChatMessageConverter chatMessageConverter;
     private final ApplicationEventPublisher publisher;
     private final CurrentUser currentUser;
+    private final ConversationContextCache conversationContextCache;
 
     @Override
-    public GetChatMessagesResponse getChatMessagesBySessionId(String sessionId) {
+    public GetChatMessagesResponse getChatMessagesBySessionId(
+            String sessionId,
+            String before,
+            int requestedLimit
+    ) {
         String userId = requireCurrentUserId();
         validateSessionBelongsToCurrentUser(sessionId, userId);
-        List<ChatMessage> chatMessages = chatMessageMapper.selectBySessionIdAndUserId(sessionId, userId);
+        int limit = Math.max(1, Math.min(requestedLimit, 100));
+        MessageCursor cursor = decodeCursor(before);
+        List<ChatMessage> chatMessages = chatMessageMapper.selectPageBySessionIdAndUserId(
+                sessionId,
+                userId,
+                cursor == null ? null : cursor.createdAt(),
+                cursor == null ? null : cursor.id(),
+                limit + 1
+        );
+        boolean hasMore = chatMessages.size() > limit;
+        if (hasMore) {
+            chatMessages = new ArrayList<>(chatMessages.subList(0, limit));
+        }
+        String nextCursor = chatMessages.isEmpty()
+                ? null
+                : encodeCursor(chatMessages.get(chatMessages.size() - 1));
+        Collections.reverse(chatMessages);
         List<ChatMessageVO> result = new ArrayList<>();
 
         for (ChatMessage chatMessage : chatMessages) {
@@ -53,6 +78,8 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
 
         return GetChatMessagesResponse.builder()
                 .chatMessages(result.toArray(new ChatMessageVO[0]))
+                .nextCursor(nextCursor)
+                .hasMore(hasMore)
                 .build();
     }
 
@@ -141,9 +168,29 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
             if (chatMessageMapper.selectById(chatMessage.getId()) == null) {
                 throw new BizException("Chat message insert was not persisted: " + chatMessage.getId());
             }
+            appendCompletedTurnToCache(chatMessage);
             return chatMessage;
         } catch (JsonProcessingException e) {
             throw new BizException("创建聊天消息时发生序列化错误: " + e.getMessage());
+        }
+    }
+
+    private void appendCompletedTurnToCache(ChatMessage finalMessage) {
+        if (!ChatMessageDTO.MessageType.FINAL_ANSWER.getValue().equals(finalMessage.getMessageType())
+                || !Boolean.TRUE.equals(finalMessage.getIncludeInContext())) {
+            return;
+        }
+        ChatMessage userMessage = chatMessageMapper.selectByTurnIdAndMessageType(
+                finalMessage.getSessionId(),
+                finalMessage.getTurnId(),
+                ChatMessageDTO.MessageType.USER_INPUT.getValue()
+        );
+        if (userMessage != null) {
+            conversationContextCache.appendCompletedTurn(
+                    finalMessage.getSessionId(),
+                    userMessage.getContent(),
+                    finalMessage.getContent()
+            );
         }
     }
 
@@ -207,6 +254,7 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
         if (result <= 0) {
             throw new BizException("追加聊天消息内容失败");
         }
+        conversationContextCache.evict(existingChatMessage.getSessionId());
 
         // 返回聊天消息ID
         return CreateChatMessageResponse.builder()
@@ -226,6 +274,7 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
         if (result <= 0) {
             throw new BizException("删除聊天消息失败");
         }
+        conversationContextCache.evict(chatMessage.getSessionId());
     }
 
     @Override
@@ -259,6 +308,7 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
             if (result <= 0) {
                 throw new BizException("更新聊天消息失败");
             }
+            conversationContextCache.evict(existingChatMessage.getSessionId());
         } catch (JsonProcessingException e) {
             throw new BizException("更新聊天消息时发生序列化错误: " + e.getMessage());
         }
@@ -281,6 +331,38 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
             throw new BizException("User is not logged in");
         }
         return userId;
+    }
+
+    private String encodeCursor(ChatMessage message) {
+        String raw = message.getCreatedAt() + "|" + message.getId();
+        return Base64.getUrlEncoder()
+                .withoutPadding()
+                .encodeToString(raw.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private MessageCursor decodeCursor(String cursor) {
+        if (cursor == null || cursor.isBlank()) {
+            return null;
+        }
+        try {
+            String raw = new String(
+                    Base64.getUrlDecoder().decode(cursor),
+                    StandardCharsets.UTF_8
+            );
+            int separator = raw.lastIndexOf('|');
+            if (separator <= 0 || separator >= raw.length() - 1) {
+                throw new IllegalArgumentException("Invalid cursor");
+            }
+            return new MessageCursor(
+                    LocalDateTime.parse(raw.substring(0, separator)),
+                    raw.substring(separator + 1)
+            );
+        } catch (Exception e) {
+            throw new BizException("Invalid message cursor");
+        }
+    }
+
+    private record MessageCursor(LocalDateTime createdAt, String id) {
     }
 }
 

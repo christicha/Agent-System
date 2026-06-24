@@ -9,7 +9,7 @@ import com.kama.jchatmind.model.response.GetChatMessagesResponse;
 import java.util.List;
 
 public interface ChatMessageFacadeService {
-    GetChatMessagesResponse getChatMessagesBySessionId(String sessionId);
+    GetChatMessagesResponse getChatMessagesBySessionId(String sessionId, String before, int limit);
 
     List<ChatMessageDTO> getChatMessagesBySessionIdRecently(String sessionId, int limit);
 

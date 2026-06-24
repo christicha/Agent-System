@@ -31,24 +31,76 @@ const AgentChatView: React.FC = () => {
   const [displayAgentStatus, setDisplayAgentStatus] = useState(false);
   const [agentStatusText, setAgentStatusText] = useState("");
   const [agentStatusType, setAgentStatusType] = useState<SseMessageType | undefined>();
+  const [nextCursor, setNextCursor] = useState<string | undefined>();
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
   const sentInitialMessageRef = useRef<string | null>(null);
 
   const addMessage = useCallback((message: ChatMessageVO) => {
-    setMessages((prevMessages) => [...prevMessages, message]);
+    setMessages((prevMessages) => {
+      if (prevMessages.some((existing) => existing.id === message.id)) {
+        return prevMessages;
+      }
+      return [...prevMessages, message];
+    });
   }, []);
 
-  const refreshMessages = useCallback(async () => {
+  const mergeMessages = useCallback(
+    (current: ChatMessageVO[], incoming: ChatMessageVO[]) => {
+      const byId = new Map<string, ChatMessageVO>();
+      [...current, ...incoming].forEach((message) => byId.set(message.id, message));
+      return Array.from(byId.values()).sort((left, right) => {
+        const leftTime = left.createdAt ? Date.parse(left.createdAt) : Number.MAX_SAFE_INTEGER;
+        const rightTime = right.createdAt ? Date.parse(right.createdAt) : Number.MAX_SAFE_INTEGER;
+        if (leftTime !== rightTime) {
+          return leftTime - rightTime;
+        }
+        return left.id.localeCompare(right.id);
+      });
+    },
+    [],
+  );
+
+  const refreshLatestMessages = useCallback(async () => {
     if (!chatSessionId) {
       return;
     }
-    const resp = await getChatMessagesBySessionId(chatSessionId);
-    setMessages(resp.chatMessages);
-  }, [chatSessionId]);
+    const resp = await getChatMessagesBySessionId(chatSessionId, undefined, 20);
+    setMessages((current) => mergeMessages(current, resp.chatMessages));
+    setNextCursor((current) => current ?? resp.nextCursor);
+    setHasMoreMessages((current) => current || resp.hasMore);
+  }, [chatSessionId, mergeMessages]);
+
+  const loadOlderMessages = useCallback(async () => {
+    if (!chatSessionId || !nextCursor || !hasMoreMessages || loadingMoreMessages) {
+      return;
+    }
+    try {
+      setLoadingMoreMessages(true);
+      const resp = await getChatMessagesBySessionId(chatSessionId, nextCursor, 20);
+      setMessages((current) => mergeMessages(resp.chatMessages, current));
+      setNextCursor(resp.nextCursor);
+      setHasMoreMessages(resp.hasMore);
+    } catch (error) {
+      console.error("Failed to load older messages:", error);
+      antdMessage.error("加载更早消息失败");
+    } finally {
+      setLoadingMoreMessages(false);
+    }
+  }, [
+    chatSessionId,
+    hasMoreMessages,
+    loadingMoreMessages,
+    mergeMessages,
+    nextCursor,
+  ]);
 
   useEffect(() => {
     if (!chatSessionId) {
       setMessages([]);
       setAgentId("");
+      setNextCursor(undefined);
+      setHasMoreMessages(false);
       return;
     }
 
@@ -57,10 +109,12 @@ const AgentChatView: React.FC = () => {
     async function loadSession() {
       try {
         const [messageResp, sessionResp] = await Promise.all([
-          getChatMessagesBySessionId(sessionId),
+          getChatMessagesBySessionId(sessionId, undefined, 20),
           getChatSession(sessionId),
         ]);
         setMessages(messageResp.chatMessages);
+        setNextCursor(messageResp.nextCursor);
+        setHasMoreMessages(messageResp.hasMore);
         setAgentId(sessionResp.chatSession.agentId);
       } catch (error) {
         console.error("Failed to load chat session:", error);
@@ -92,7 +146,7 @@ const AgentChatView: React.FC = () => {
           role: "user",
           content,
         });
-        await refreshMessages();
+        await refreshLatestMessages();
       } catch (error) {
         console.error("Failed to send message:", error);
         antdMessage.error("发送消息失败，请检查后端日志或稍后重试");
@@ -100,7 +154,7 @@ const AgentChatView: React.FC = () => {
         setLoading(false);
       }
     },
-    [agentId, chatSessionId, refreshMessages],
+    [agentId, chatSessionId, refreshLatestMessages],
   );
 
   useEffect(() => {
@@ -186,6 +240,9 @@ const AgentChatView: React.FC = () => {
         displayAgentStatus={displayAgentStatus}
         agentStatusText={agentStatusText}
         agentStatusType={agentStatusType}
+        hasMore={hasMoreMessages}
+        loadingMore={loadingMoreMessages}
+        onLoadMore={loadOlderMessages}
       />
       <div className="border-t border-gray-200 p-4 bg-white">
         <AgentChatInput onSend={(message) => sendMessage(message)} loading={loading} />

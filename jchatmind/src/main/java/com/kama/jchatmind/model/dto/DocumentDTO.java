@@ -20,6 +20,14 @@ public class DocumentDTO {
 
     private MetaData metadata;
 
+    private String status;
+
+    private Integer progress;
+
+    private String errorMessage;
+
+    private LocalDateTime processedAt;
+
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;

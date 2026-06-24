@@ -4,6 +4,8 @@ import com.kama.jchatmind.model.dto.ChatMessageDTO;
 import lombok.Builder;
 import lombok.Data;
 
+import java.time.LocalDateTime;
+
 @Data
 @Builder
 public class ChatMessageVO {
@@ -15,4 +17,5 @@ public class ChatMessageVO {
     private String turnId;
     private ChatMessageDTO.MessageType messageType;
     private Boolean includeInContext;
+    private LocalDateTime createdAt;
 }

@@ -193,6 +193,51 @@
         ORDER BY recent.created_at ASC, recent.id ASC
     </select>
 
+    <select id="selectByTurnIdAndMessageType" resultMap="BaseResultMap">
+        SELECT id,
+               session_id,
+               role,
+               content,
+               metadata::text AS metadata,
+               turn_id,
+               message_type,
+               include_in_context,
+               created_at,
+               updated_at
+        FROM chat_message
+        WHERE session_id = CAST(#{sessionId} AS uuid)
+          AND turn_id = CAST(#{turnId} AS uuid)
+          AND message_type = #{messageType}
+        ORDER BY created_at ASC, id ASC
+        LIMIT 1
+    </select>
+
+    <select id="selectPageBySessionIdAndUserId" resultMap="BaseResultMap">
+        SELECT cm.id,
+               cm.session_id,
+               cm.role,
+               cm.content,
+               cm.metadata::text AS metadata,
+               cm.turn_id,
+               cm.message_type,
+               cm.include_in_context,
+               cm.created_at,
+               cm.updated_at
+        FROM chat_message cm
+        JOIN chat_session cs ON cs.id = cm.session_id
+        JOIN agent a ON a.id = cs.agent_id
+        WHERE cm.session_id = CAST(#{sessionId} AS uuid)
+          AND a.user_id = CAST(#{userId} AS uuid)
+        <if test="beforeCreatedAt != null and beforeId != null">
+          AND (cm.created_at, cm.id) &lt; (
+              #{beforeCreatedAt},
+              CAST(#{beforeId} AS uuid)
+          )
+        </if>
+        ORDER BY cm.created_at DESC, cm.id DESC
+        LIMIT #{limit}
+    </select>
+
     <delete id="deleteById">
         DELETE FROM chat_message WHERE id = CAST(#{id} AS uuid)
     </delete>

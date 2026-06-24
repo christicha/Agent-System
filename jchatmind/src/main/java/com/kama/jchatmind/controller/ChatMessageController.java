@@ -18,8 +18,14 @@ public class ChatMessageController {
 
     // 根据 sessionId 查询聊天消息
     @GetMapping("/chat-messages/session/{sessionId}")
-    public ApiResponse<GetChatMessagesResponse> getChatMessagesBySessionId(@PathVariable String sessionId) {
-        return ApiResponse.success(chatMessageFacadeService.getChatMessagesBySessionId(sessionId));
+    public ApiResponse<GetChatMessagesResponse> getChatMessagesBySessionId(
+            @PathVariable String sessionId,
+            @RequestParam(required = false) String before,
+            @RequestParam(defaultValue = "20") int limit
+    ) {
+        return ApiResponse.success(
+                chatMessageFacadeService.getChatMessagesBySessionId(sessionId, before, limit)
+        );
     }
 
     // 创建聊天消息

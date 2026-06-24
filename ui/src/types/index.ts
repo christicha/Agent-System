@@ -30,6 +30,10 @@ export interface ChatMessageVO {
   role: MessageType;
   content: string;
   metadata?: ChatMessageVOMetadata;
+  turnId?: string;
+  messageType?: string;
+  includeInContext?: boolean;
+  createdAt?: string;
 }
 
 export type SseMessageType =

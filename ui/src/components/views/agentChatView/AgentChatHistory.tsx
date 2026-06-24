@@ -15,6 +15,9 @@ interface AgentChatHistoryProps {
   displayAgentStatus?: boolean;
   agentStatusText?: string;
   agentStatusType?: SseMessageType;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => Promise<void>;
 }
 
 // 工具调用展示组件（简化版，用于 assistant 消息内）
@@ -106,6 +109,9 @@ const AgentChatHistory: React.FC<AgentChatHistoryProps> = ({
   displayAgentStatus = false,
   agentStatusText = "",
   agentStatusType,
+  hasMore = false,
+  loadingMore = false,
+  onLoadMore,
 }) => {
   // 滚动容器引用
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -115,6 +121,7 @@ const AgentChatHistory: React.FC<AgentChatHistoryProps> = ({
   const SCROLL_THRESHOLD = 20;
   // 上一次消息数量，用于检测新消息
   const prevMessagesLengthRef = useRef(messages.length);
+  const loadMoreInFlightRef = useRef(false);
 
   // 检查是否接近底部
   const checkIfNearBottom = useCallback(() => {
@@ -140,10 +147,35 @@ const AgentChatHistory: React.FC<AgentChatHistoryProps> = ({
   }, []);
 
   // 处理滚动事件，实时更新是否接近底部的状态
-  const handleScroll = useCallback(() => {
+  const handleScroll = useCallback(async () => {
+    const container = scrollContainerRef.current;
+    if (
+      container
+      && container.scrollTop <= 80
+      && hasMore
+      && !loadingMore
+      && !loadMoreInFlightRef.current
+      && onLoadMore
+    ) {
+      loadMoreInFlightRef.current = true;
+      const previousHeight = container.scrollHeight;
+      const previousTop = container.scrollTop;
+      try {
+        await onLoadMore();
+        requestAnimationFrame(() => {
+          const currentContainer = scrollContainerRef.current;
+          if (currentContainer) {
+            currentContainer.scrollTop =
+              currentContainer.scrollHeight - previousHeight + previousTop;
+          }
+        });
+      } finally {
+        loadMoreInFlightRef.current = false;
+      }
+    }
     const nearBottom = checkIfNearBottom();
     setIsNearBottom(nearBottom);
-  }, [checkIfNearBottom]);
+  }, [checkIfNearBottom, hasMore, loadingMore, onLoadMore]);
 
   // 监听滚动事件
   useEffect(() => {
@@ -202,6 +234,11 @@ const AgentChatHistory: React.FC<AgentChatHistoryProps> = ({
       ref={scrollContainerRef}
       className="flex-1 px-16 pt-4 overflow-y-scroll"
     >
+      {(loadingMore || hasMore) && (
+        <div className="pb-3 text-center text-xs text-gray-400">
+          {loadingMore ? "正在加载更早消息..." : "向上滚动加载更早消息"}
+        </div>
+      )}
       {messages.map((message) => {
         return (
           <div className="mb-4" key={message.id}>

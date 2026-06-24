@@ -7,7 +7,7 @@ spring:
       enabled: true
       force: true
   datasource:
-    url: jdbc:postgresql://192.168.189.196:5432/jchatmind
+    url: jdbc:postgresql://192.168.189.198:5432/jchatmind
     username: user
     password: 123456
     driver-class-name: org.postgresql.Driver
@@ -58,11 +58,31 @@ mybatis:
 document:
   storage:
     base-path: ./data/documents
+  index:
+    stream-key: jchatmind:document:index:stream
+    consumer-group: jchatmind-document-index-workers
+    consumer-name: worker-1
+    consume-delay-ms: 1000
+    consume-count: 3
+    block-ms: 200
+    max-retry-times: 3
+
+sse:
+  connection-timeout-ms: 0
+  heartbeat-interval-ms: 15000
+
+chat:
+  context-cache:
+    key-prefix: "jchatmind:context:"
+    max-messages: 20
+    ttl-seconds: 86400
 
 auth:
   jwt:
     secret: change-this-jchatmind-secret
     expire-seconds: 604800
+    blacklist-key-prefix: "jchatmind:auth:jwt:blacklist:"
+    blacklist-grace-seconds: 60
   email-code:
     pending-queue: jchatmind:auth:email-code:pending
     processing-queue: jchatmind:auth:email-code:processing
@@ -73,6 +93,15 @@ auth:
     retry-check-delay-ms: 5000
 
 rag:
+  pdf:
+    embedding-batch-size: 32
+    ocr:
+      enabled: true
+      python-command: C:\Users\AA\miniconda3\envs\py39\python
+      language: ch
+      dpi: 200
+      min-text-chars: 30
+      timeout-seconds: 180
   embedding:
     python-command: C:\Users\AA\miniconda3\envs\py39\python
     model-name: BAAI/bge-large-zh-v1.5
@@ -98,6 +127,14 @@ chat-models:
       label: deepseek-chat
       provider: openai
       model: deepseek-chat
+      base-url: https://api.deepseek.com
+      api-key: sk-ad1a7b32b3f2419db17ed342a23b6b06
+      connect-timeout-seconds: 30
+      read-timeout-seconds: 120
+    - id: deepseek-v4-pro
+      label: deepseek-v4-pro
+      provider: openai
+      model: deepseek-v4-pro
       base-url: https://api.deepseek.com
       api-key: sk-ad1a7b32b3f2419db17ed342a23b6b06
       connect-timeout-seconds: 30

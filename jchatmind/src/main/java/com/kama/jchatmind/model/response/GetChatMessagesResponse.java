@@ -8,5 +8,7 @@ import lombok.Data;
 @Builder
 public class GetChatMessagesResponse {
     private ChatMessageVO[] chatMessages;
+    private String nextCursor;
+    private boolean hasMore;
 }
 

@@ -14,8 +14,8 @@ import com.kama.jchatmind.model.response.CreateDocumentResponse;
 import com.kama.jchatmind.model.response.GetDocumentsResponse;
 import com.kama.jchatmind.model.vo.DocumentVO;
 import com.kama.jchatmind.service.DocumentFacadeService;
+import com.kama.jchatmind.service.DocumentIndexQueueService;
 import com.kama.jchatmind.service.DocumentStorageService;
-import com.kama.jchatmind.service.strategy.KnowledgeDocumentImportStrategyFactory;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -35,7 +35,7 @@ public class DocumentFacadeServiceImpl implements DocumentFacadeService {
     private final KnowledgeBaseMapper knowledgeBaseMapper;
     private final DocumentConverter documentConverter;
     private final DocumentStorageService documentStorageService;
-    private final KnowledgeDocumentImportStrategyFactory importStrategyFactory;
+    private final DocumentIndexQueueService documentIndexQueueService;
     private final CurrentUser currentUser;
 
     @Override
@@ -101,6 +101,8 @@ public class DocumentFacadeServiceImpl implements DocumentFacadeService {
                     .build();
 
             Document document = documentConverter.toEntity(documentDTO);
+            document.setStatus("PENDING");
+            document.setProgress(0);
             document.setCreatedAt(now);
             document.setUpdatedAt(now);
 
@@ -116,11 +118,7 @@ public class DocumentFacadeServiceImpl implements DocumentFacadeService {
             log.info("Document uploaded: kbId={}, documentId={}, filename={}",
                     kbId, documentId, originalFilename);
 
-            importStrategyFactory.getStrategy(filetype)
-                    .ifPresentOrElse(
-                            strategy -> strategy.importDocument(kbId, documentId, filePath),
-                            () -> log.warn("No knowledge import strategy found for file type: {}", filetype)
-                    );
+            documentIndexQueueService.enqueue(kbId, documentId, filetype, filePath);
 
             return CreateDocumentResponse.builder()
                     .documentId(documentId)

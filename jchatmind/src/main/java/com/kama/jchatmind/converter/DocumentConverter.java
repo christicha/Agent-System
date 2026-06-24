@@ -29,6 +29,10 @@ public class DocumentConverter {
                 .metadata(documentDTO.getMetadata() != null 
                         ? objectMapper.writeValueAsString(documentDTO.getMetadata()) 
                         : null)
+                .status(documentDTO.getStatus())
+                .progress(documentDTO.getProgress())
+                .errorMessage(documentDTO.getErrorMessage())
+                .processedAt(documentDTO.getProcessedAt())
                 .createdAt(documentDTO.getCreatedAt())
                 .updatedAt(documentDTO.getUpdatedAt())
                 .build();
@@ -46,6 +50,10 @@ public class DocumentConverter {
                 .metadata(document.getMetadata() != null 
                         ? objectMapper.readValue(document.getMetadata(), DocumentDTO.MetaData.class) 
                         : null)
+                .status(document.getStatus())
+                .progress(document.getProgress())
+                .errorMessage(document.getErrorMessage())
+                .processedAt(document.getProcessedAt())
                 .createdAt(document.getCreatedAt())
                 .updatedAt(document.getUpdatedAt())
                 .build();
@@ -58,6 +66,10 @@ public class DocumentConverter {
                 .filename(dto.getFilename())
                 .filetype(dto.getFiletype())
                 .size(dto.getSize())
+                .status(dto.getStatus())
+                .progress(dto.getProgress())
+                .errorMessage(dto.getErrorMessage())
+                .processedAt(dto.getProcessedAt() == null ? null : dto.getProcessedAt().toString())
                 .build();
     }
 

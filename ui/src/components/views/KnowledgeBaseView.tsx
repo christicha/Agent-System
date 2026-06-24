@@ -10,6 +10,8 @@ import {
   Space,
   message,
   Empty,
+  Progress,
+  Tag,
 } from "antd";
 import {
   BookOutlined,
@@ -75,6 +77,25 @@ const KnowledgeBaseView: React.FC = () => {
   };
 
   // 表格列定义
+  const renderDocumentStatus = (record: DocumentVO) => {
+    const status = record.status || "PENDING";
+    if (["PENDING", "PARSING", "INDEXING", "EMBEDDING"].includes(status)) {
+      return (
+        <div className="min-w-[140px]">
+          <Tag color="processing">{status}</Tag>
+          <Progress percent={record.progress ?? 0} size="small" showInfo={false} />
+        </div>
+      );
+    }
+    if (status === "COMPLETED") {
+      return <Tag color="success">COMPLETED</Tag>;
+    }
+    if (status === "FAILED") {
+      return <Tag color="error" title={record.errorMessage}>FAILED</Tag>;
+    }
+    return <Tag>{status}</Tag>;
+  };
+
   const columns = [
     {
       title: "文件名",
@@ -99,6 +120,13 @@ const KnowledgeBaseView: React.FC = () => {
       key: "size",
       width: 120,
       render: (size: number) => formatFileSize(size),
+    },
+    {
+      title: "状态",
+      dataIndex: "status",
+      key: "status",
+      width: 180,
+      render: (_: unknown, record: DocumentVO) => renderDocumentStatus(record),
     },
     {
       title: "操作",

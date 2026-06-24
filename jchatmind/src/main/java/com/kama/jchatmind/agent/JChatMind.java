@@ -9,6 +9,7 @@ import com.kama.jchatmind.agent.output.InvalidOutput;
 import com.kama.jchatmind.agent.output.ToolCallOutput;
 import com.kama.jchatmind.converter.ChatMessageConverter;
 import com.kama.jchatmind.message.SseMessage;
+import com.kama.jchatmind.model.dto.AgentDTO;
 import com.kama.jchatmind.model.dto.ChatMessageDTO;
 import com.kama.jchatmind.model.dto.KnowledgeBaseDTO;
 import com.kama.jchatmind.model.response.CreateChatMessageResponse;
@@ -122,6 +123,7 @@ public class JChatMind {
                      String systemPrompt,
                      ChatClient chatClient,
                      Integer maxMessages,
+                     AgentDTO.ChatOptions agentChatOptions,
                      List<Message> memory,
                       List<ToolCallback> availableTools,
                       List<KnowledgeBaseDTO> availableKbs,
@@ -162,12 +164,25 @@ public class JChatMind {
         }
 
         // 关闭 SpringAI 自带的内部的工具调用自动执行功能
-        this.chatOptions = DefaultToolCallingChatOptions.builder()
-                .internalToolExecutionEnabled(false)
-                .build();
+        this.chatOptions = buildRequestChatOptions(agentChatOptions);
 
         // 工具调用管理器
         this.toolCallingManager = ToolCallingManager.builder().build();
+    }
+
+    private ChatOptions buildRequestChatOptions(AgentDTO.ChatOptions agentChatOptions) {
+        DefaultToolCallingChatOptions.Builder builder = DefaultToolCallingChatOptions.builder();
+        builder.internalToolExecutionEnabled(false);
+
+        if (agentChatOptions != null) {
+            if (agentChatOptions.getTemperature() != null) {
+                builder.temperature(agentChatOptions.getTemperature());
+            }
+            if (agentChatOptions.getTopP() != null) {
+                builder.topP(agentChatOptions.getTopP());
+            }
+        }
+        return builder.build();
     }
 
     // 打印工具调用信息

@@ -4,6 +4,7 @@ import com.kama.jchatmind.model.entity.ChatMessage;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -28,6 +29,20 @@ public interface ChatMessageMapper {
 
     List<ChatMessage> selectContextBySessionIdRecently(
             @Param("sessionId") String sessionId,
+            @Param("limit") int limit
+    );
+
+    ChatMessage selectByTurnIdAndMessageType(
+            @Param("sessionId") String sessionId,
+            @Param("turnId") String turnId,
+            @Param("messageType") String messageType
+    );
+
+    List<ChatMessage> selectPageBySessionIdAndUserId(
+            @Param("sessionId") String sessionId,
+            @Param("userId") String userId,
+            @Param("beforeCreatedAt") LocalDateTime beforeCreatedAt,
+            @Param("beforeId") String beforeId,
             @Param("limit") int limit
     );
 

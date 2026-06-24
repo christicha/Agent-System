@@ -5,6 +5,7 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,31 +16,39 @@ import java.util.stream.Collectors;
 @Component
 public class ChatClientRegistry {
 
-    private final Map<String, ChatClient> chatClients;
-    private final Map<String, ChatModelProperties.ModelConfig> modelConfigs;
+    private final Map<String, ChatModelFactory> factoriesByProvider;
+    private volatile Map<String, ChatClient> chatClients;
+    private volatile Map<String, ChatModelProperties.ModelConfig> modelConfigs;
 
     public ChatClientRegistry(
             ChatModelProperties properties,
             List<ChatModelFactory> factories
     ) {
-        Map<String, ChatModelFactory> factoriesByProvider = factories.stream()
+        this.factoriesByProvider = factories.stream()
                 .collect(Collectors.toMap(ChatModelFactory::provider, factory -> factory));
-        this.chatClients = new LinkedHashMap<>();
-        this.modelConfigs = new LinkedHashMap<>();
+        reload(properties.getModels());
+    }
 
-        for (ChatModelProperties.ModelConfig config : properties.getModels()) {
+    public synchronized void reload(List<ChatModelProperties.ModelConfig> models) {
+        Map<String, ChatClient> nextChatClients = new LinkedHashMap<>();
+        Map<String, ChatModelProperties.ModelConfig> nextModelConfigs = new LinkedHashMap<>();
+
+        for (ChatModelProperties.ModelConfig config : models) {
             validate(config);
             String provider = normalize(config.getProvider());
             ChatModelFactory factory = factoriesByProvider.get(provider);
             if (factory == null) {
                 throw new IllegalStateException("Unsupported chat model provider: " + config.getProvider());
             }
-            if (chatClients.containsKey(config.getId())) {
+            if (nextChatClients.containsKey(config.getId())) {
                 throw new IllegalStateException("Duplicate chat model id: " + config.getId());
             }
-            chatClients.put(config.getId(), factory.create(config));
-            modelConfigs.put(config.getId(), config);
+            nextChatClients.put(config.getId(), factory.create(config));
+            nextModelConfigs.put(config.getId(), config);
         }
+
+        this.chatClients = Collections.unmodifiableMap(nextChatClients);
+        this.modelConfigs = Collections.unmodifiableMap(nextModelConfigs);
     }
 
     public ChatClient get(String key) {

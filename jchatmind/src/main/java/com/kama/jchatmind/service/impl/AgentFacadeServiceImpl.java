@@ -3,7 +3,9 @@ package com.kama.jchatmind.service.impl;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.kama.jchatmind.auth.CurrentUser;
 import com.kama.jchatmind.agent.tools.Tool;
+import com.kama.jchatmind.config.ChatModelConfigLoader;
 import com.kama.jchatmind.config.ChatClientRegistry;
+import com.kama.jchatmind.config.ChatModelProperties;
 import com.kama.jchatmind.converter.AgentConverter;
 import com.kama.jchatmind.exception.BizException;
 import com.kama.jchatmind.mapper.AgentMapper;
@@ -36,6 +38,7 @@ public class AgentFacadeServiceImpl implements AgentFacadeService {
     private final KnowledgeBaseMapper knowledgeBaseMapper;
     private final AgentConverter agentConverter;
     private final ChatClientRegistry chatClientRegistry;
+    private final ChatModelConfigLoader chatModelConfigLoader;
     private final ToolFacadeService toolFacadeService;
     private final CurrentUser currentUser;
 
@@ -134,8 +137,17 @@ public class AgentFacadeServiceImpl implements AgentFacadeService {
     }
 
     private void validateModel(String model) {
+        boolean existsInYaml = chatModelConfigLoader.loadFromApplicationYaml()
+                .properties()
+                .getModels()
+                .stream()
+                .map(ChatModelProperties.ModelConfig::getId)
+                .anyMatch(model::equals);
+        if (!existsInYaml) {
+            throw new BizException("Model has been removed from configuration: " + model);
+        }
         if (!chatClientRegistry.contains(model)) {
-            throw new BizException("Unregistered model: " + model);
+            throw new BizException("Model exists in configuration but is not loaded. Please reload model registry: " + model);
         }
     }
 

@@ -69,6 +69,7 @@ public class ChatMessageConverter {
                 .turnId(dto.getTurnId())
                 .messageType(dto.getMessageType())
                 .includeInContext(dto.getIncludeInContext())
+                .createdAt(dto.getCreatedAt())
                 .build();
     }
 

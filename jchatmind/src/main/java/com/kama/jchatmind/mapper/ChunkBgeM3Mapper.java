@@ -20,6 +20,8 @@ public interface ChunkBgeM3Mapper {
 
     int deleteById(String id);
 
+    int deleteByDocId(String docId);
+
     int updateById(ChunkBgeM3 chunkBgeM3);
 
     List<ChunkBgeM3> vectorSearch(

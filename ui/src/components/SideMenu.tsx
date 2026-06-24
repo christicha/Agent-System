@@ -17,6 +17,7 @@ interface SideMenuProps {
 
 const SideMenu: React.FC<SideMenuProps> = ({ currentUserEmail, onLogout }) => {
   const navigate = useNavigate();
+  const [loggingOut, setLoggingOut] = useState(false);
 
   const [isAddAgentModalOpen, setIsAddAgentModalOpen] = useState(false);
   const toggleAddAgentModal = () => {
@@ -135,7 +136,15 @@ const SideMenu: React.FC<SideMenuProps> = ({ currentUserEmail, onLogout }) => {
             type="text"
             icon={<LogoutOutlined />}
             aria-label="退出登录"
-            onClick={() => onLogout()}
+            loading={loggingOut}
+            onClick={async () => {
+              setLoggingOut(true);
+              try {
+                await onLogout();
+              } finally {
+                setLoggingOut(false);
+              }
+            }}
           />
         </Tooltip>
       </div>

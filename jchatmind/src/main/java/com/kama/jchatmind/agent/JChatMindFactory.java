@@ -204,6 +204,7 @@ public class JChatMindFactory {
                 agent.getSystemPrompt(),
                 chatClient,
                 agentConfig.getChatOptions().getMessageLength(),
+                agentConfig.getChatOptions(),
                 memory,
                 toolCallbacks,
                 knowledgeBases,

@@ -24,6 +24,14 @@ public class Document {
     // JSON String
     private String metadata;
 
+    private String status;
+
+    private Integer progress;
+
+    private String errorMessage;
+
+    private LocalDateTime processedAt;
+
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;

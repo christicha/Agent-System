@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Button, Checkbox, Empty, Input, Modal, Select, Slider, Spin, message } from "antd";
 import TextArea from "antd/es/input/TextArea";
-import { SaveOutlined } from "@ant-design/icons";
+import { ReloadOutlined, SaveOutlined } from "@ant-design/icons";
 import {
   type AgentVO,
   type ChatModelVO,
@@ -11,6 +11,7 @@ import {
   type UpdateAgentRequest,
   getModels,
   getOptionalTools,
+  reloadModels,
 } from "../../api/api.ts";
 import { useKnowledgeBases } from "../../hooks/useKnowledgeBases.ts";
 
@@ -60,6 +61,31 @@ const AddAgentModal: React.FC<AddAgentModalProps> = ({
 
   const isEditMode = !!editingAgent;
 
+  const fetchModels = useCallback(async (reload = false) => {
+    try {
+      setModelsLoading(true);
+      const resp = reload ? await reloadModels() : await getModels();
+      setModels(resp.models);
+      setFormData((current) => {
+        if (current.model && resp.models.some((model) => model.id === current.model)) {
+          return current;
+        }
+        return {
+          ...current,
+          model: resp.models[0]?.id || "",
+        };
+      });
+      if (reload) {
+        message.success("模型注册表已刷新");
+      }
+    } catch (error) {
+      console.error(reload ? "Failed to reload registered models:" : "Failed to fetch registered models:", error);
+      message.error(reload ? "刷新模型注册表失败" : "获取模型注册表失败");
+    } finally {
+      setModelsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!open) {
       return;
@@ -94,7 +120,7 @@ const AddAgentModal: React.FC<AddAgentModalProps> = ({
       }
     }
 
-    async function fetchModels() {
+    async function fetchModelsOnOpen() {
       try {
         setModelsLoading(true);
         const resp = await getModels();
@@ -117,7 +143,7 @@ const AddAgentModal: React.FC<AddAgentModalProps> = ({
     }
 
     fetchTools();
-    fetchModels();
+    fetchModelsOnOpen();
   }, [open]);
 
   async function handleSave() {
@@ -221,6 +247,14 @@ const AddAgentModal: React.FC<AddAgentModalProps> = ({
                     value={formData.model || undefined}
                     onChange={(value: ModelType) => setFormData({ ...formData, model: value })}
                   />
+                  <Button
+                    className="ml-2"
+                    icon={<ReloadOutlined />}
+                    loading={modelsLoading}
+                    onClick={() => fetchModels(true)}
+                  >
+                    刷新注册表
+                  </Button>
                 </div>
 
                 <SliderField

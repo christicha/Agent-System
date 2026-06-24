@@ -63,6 +63,12 @@
         WHERE id = CAST(#{id} AS uuid)
     </delete>
 
+    <delete id="deleteByDocId">
+        DELETE
+        FROM chunk_bge_m3
+        WHERE doc_id = CAST(#{docId} AS uuid)
+    </delete>
+
     <update id="updateById" parameterType="com.kama.jchatmind.model.entity.ChunkBgeM3">
         UPDATE chunk_bge_m3
         <set>

@@ -28,6 +28,20 @@ export function useDocuments(kbId: string | undefined) {
     fetchDocuments();
   }, [fetchDocuments]);
 
+  useEffect(() => {
+    const hasProcessingDocument = documents.some((document) =>
+      ["PENDING", "PARSING", "INDEXING", "EMBEDDING"].includes(document.status || ""),
+    );
+    if (!kbId || !hasProcessingDocument) {
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      fetchDocuments();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [documents, fetchDocuments, kbId]);
+
   const deleteDocumentHandle = async (documentId: string) => {
     await deleteDocument(documentId);
     await fetchDocuments();

@@ -11,6 +11,10 @@
         <result property="filetype" column="filetype" jdbcType="VARCHAR"/>
         <result property="size" column="size" jdbcType="BIGINT"/>
         <result property="metadata" column="metadata" jdbcType="VARCHAR"/>
+        <result property="status" column="status" jdbcType="VARCHAR"/>
+        <result property="progress" column="progress" jdbcType="INTEGER"/>
+        <result property="errorMessage" column="error_message" jdbcType="VARCHAR"/>
+        <result property="processedAt" column="processed_at" jdbcType="TIMESTAMP"/>
         <result property="createdAt" column="created_at" jdbcType="TIMESTAMP"/>
         <result property="updatedAt" column="updated_at" jdbcType="TIMESTAMP"/>
     </resultMap>
@@ -18,6 +22,7 @@
     <sql id="Base_Column_List">
         id,kb_id,filename,
         filetype,size,metadata,
+        status,progress,error_message,processed_at,
         created_at,updated_at
     </sql>
 
@@ -30,6 +35,10 @@
             filetype,
             size,
             metadata,
+            status,
+            progress,
+            error_message,
+            processed_at,
             created_at,
             updated_at
         )
@@ -40,6 +49,10 @@
                 #{filetype},
                 #{size},
                 CAST(#{metadata} AS jsonb),
+                COALESCE(#{status}, 'PENDING'),
+                COALESCE(#{progress}, 0),
+                #{errorMessage},
+                #{processedAt},
                 #{createdAt},
                 #{updatedAt}
             )
@@ -53,6 +66,10 @@
             filetype,
             size,
             metadata::text AS metadata,
+            status,
+            progress,
+            error_message,
+            processed_at,
             created_at,
             updated_at
         FROM document
@@ -67,6 +84,10 @@
             d.filetype,
             d.size,
             d.metadata::text AS metadata,
+            d.status,
+            d.progress,
+            d.error_message,
+            d.processed_at,
             d.created_at,
             d.updated_at
         FROM document d
@@ -83,6 +104,10 @@
             filetype,
             size,
             metadata::text AS metadata,
+            status,
+            progress,
+            error_message,
+            processed_at,
             created_at,
             updated_at
         FROM document
@@ -97,6 +122,10 @@
             d.filetype,
             d.size,
             d.metadata::text AS metadata,
+            d.status,
+            d.progress,
+            d.error_message,
+            d.processed_at,
             d.created_at,
             d.updated_at
         FROM document d
@@ -113,6 +142,10 @@
             filetype,
             size,
             metadata::text AS metadata,
+            status,
+            progress,
+            error_message,
+            processed_at,
             created_at,
             updated_at
         FROM document
@@ -128,6 +161,10 @@
             d.filetype,
             d.size,
             d.metadata::text AS metadata,
+            d.status,
+            d.progress,
+            d.error_message,
+            d.processed_at,
             d.created_at,
             d.updated_at
         FROM document d
@@ -167,6 +204,18 @@
             <if test="metadata != null">
                 metadata = CAST(#{metadata} AS jsonb),
             </if>
+            <if test="status != null">
+                status = #{status},
+            </if>
+            <if test="progress != null">
+                progress = #{progress},
+            </if>
+            <if test="errorMessage != null">
+                error_message = #{errorMessage},
+            </if>
+            <if test="processedAt != null">
+                processed_at = #{processedAt},
+            </if>
             updated_at = NOW()
         </set>
         WHERE id = CAST(#{id} AS uuid)
@@ -190,11 +239,33 @@
             <if test="document.metadata != null">
                 metadata = CAST(#{document.metadata} AS jsonb),
             </if>
+            <if test="document.status != null">
+                status = #{document.status},
+            </if>
+            <if test="document.progress != null">
+                progress = #{document.progress},
+            </if>
+            <if test="document.errorMessage != null">
+                error_message = #{document.errorMessage},
+            </if>
+            <if test="document.processedAt != null">
+                processed_at = #{document.processedAt},
+            </if>
             updated_at = NOW()
         </set>
         FROM knowledge_base kb
         WHERE d.id = CAST(#{document.id} AS uuid)
           AND kb.id = d.kb_id
           AND kb.user_id = CAST(#{userId} AS uuid)
+    </update>
+
+    <update id="updateIndexStatus">
+        UPDATE document
+        SET status = #{status},
+            progress = #{progress},
+            error_message = #{errorMessage},
+            processed_at = #{processedAt},
+            updated_at = NOW()
+        WHERE id = CAST(#{id} AS uuid)
     </update>
 </mapper>

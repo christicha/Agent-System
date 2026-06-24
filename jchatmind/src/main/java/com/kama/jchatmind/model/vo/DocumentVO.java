@@ -11,5 +11,9 @@ public class DocumentVO {
     private String filename;
     private String filetype;
     private Long size;
+    private String status;
+    private Integer progress;
+    private String errorMessage;
+    private String processedAt;
 }
 

@@ -19,6 +19,7 @@ export interface ChatModelVO {
 
 export interface GetChatModelsResponse {
   models: ChatModelVO[];
+  configSource?: string;
 }
 
 export interface AuthResponse {
@@ -134,6 +135,10 @@ export interface GetAgentsResponse {
 
 export async function getModels(): Promise<GetChatModelsResponse> {
   return get<GetChatModelsResponse>("/models");
+}
+
+export async function reloadModels(): Promise<GetChatModelsResponse> {
+  return post<GetChatModelsResponse>("/models/reload");
 }
 
 /**
@@ -259,6 +264,8 @@ export interface MetaData {
 
 export interface GetChatMessagesResponse {
   chatMessages: ChatMessageVO[];
+  nextCursor?: string;
+  hasMore: boolean;
 }
 
 export interface CreateChatMessageRequest {
@@ -283,8 +290,13 @@ export interface UpdateChatMessageRequest {
  */
 export async function getChatMessagesBySessionId(
   sessionId: string,
+  before?: string,
+  limit = 20,
 ): Promise<GetChatMessagesResponse> {
-  return get<GetChatMessagesResponse>(`/chat-messages/session/${sessionId}`);
+  return get<GetChatMessagesResponse>(
+    `/chat-messages/session/${sessionId}`,
+    { before, limit },
+  );
 }
 
 /**
@@ -384,6 +396,10 @@ export interface DocumentVO {
   filename: string;
   filetype: string;
   size: number;
+  status?: string;
+  progress?: number;
+  errorMessage?: string;
+  processedAt?: string;
 }
 
 export interface GetDocumentsResponse {

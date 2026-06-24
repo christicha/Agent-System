@@ -2,6 +2,7 @@ package com.kama.jchatmind.service.impl;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.kama.jchatmind.auth.CurrentUser;
+import com.kama.jchatmind.agent.context.ConversationContextCache;
 import com.kama.jchatmind.converter.ChatSessionConverter;
 import com.kama.jchatmind.exception.BizException;
 import com.kama.jchatmind.mapper.AgentMapper;
@@ -31,6 +32,7 @@ public class ChatSessionFacadeServiceImpl implements ChatSessionFacadeService {
     private final ChatSessionConverter chatSessionConverter;
     private final AgentMapper agentMapper;
     private final CurrentUser currentUser;
+    private final ConversationContextCache conversationContextCache;
 
     @Override
     public GetChatSessionsResponse getChatSessions() {
@@ -121,6 +123,7 @@ public class ChatSessionFacadeServiceImpl implements ChatSessionFacadeService {
         if (result <= 0) {
             throw new BizException("Failed to delete chat session");
         }
+        conversationContextCache.evict(chatSessionId);
     }
 
     @Override
