@@ -94,36 +94,40 @@
 
     <select id="vectorSearch" resultMap="BaseResultMap">
         <![CDATA[
-        SELECT id,
-               kb_id,
-               doc_id,
-               content,
-               metadata::text AS metadata,
-               embedding,
-               created_at,
-               updated_at
-        FROM chunk_bge_m3
-        WHERE kb_id = CAST(#{kbId} AS uuid)
-        ORDER BY embedding <=> #{vectorLiteral}::vector
+        SELECT c.id,
+               c.kb_id,
+               c.doc_id,
+               c.content,
+               c.metadata::text AS metadata,
+               c.embedding,
+               c.created_at,
+               c.updated_at
+        FROM chunk_bge_m3 c
+        JOIN document d ON d.id = c.doc_id
+        WHERE c.kb_id = CAST(#{kbId} AS uuid)
+          AND d.status = 'COMPLETED'
+        ORDER BY c.embedding <=> #{vectorLiteral}::vector
         LIMIT #{limit}
         ]]>
     </select>
 
     <select id="bm25Search" resultMap="BaseResultMap">
         <![CDATA[
-        SELECT id,
-               kb_id,
-               doc_id,
-               content,
-               metadata::text AS metadata,
-               embedding,
-               created_at,
-               updated_at
-        FROM chunk_bge_m3
-        WHERE kb_id = CAST(#{kbId} AS uuid)
-          AND to_tsvector('simple', coalesce(content, '')) @@ websearch_to_tsquery('simple', #{query})
+        SELECT c.id,
+               c.kb_id,
+               c.doc_id,
+               c.content,
+               c.metadata::text AS metadata,
+               c.embedding,
+               c.created_at,
+               c.updated_at
+        FROM chunk_bge_m3 c
+        JOIN document d ON d.id = c.doc_id
+        WHERE c.kb_id = CAST(#{kbId} AS uuid)
+          AND d.status = 'COMPLETED'
+          AND to_tsvector('simple', coalesce(c.content, '')) @@ websearch_to_tsquery('simple', #{query})
         ORDER BY ts_rank_cd(
-                     to_tsvector('simple', coalesce(content, '')),
+                     to_tsvector('simple', coalesce(c.content, '')),
                      websearch_to_tsquery('simple', #{query})
                  ) DESC
         LIMIT #{limit}

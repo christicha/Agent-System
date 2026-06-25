@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import {
   Card,
@@ -26,6 +26,24 @@ import { uploadDocument, type DocumentVO } from "../../api/api.ts";
 
 const { Title, Text, Paragraph } = Typography;
 
+const PROCESSING_STATUSES = new Set(["PENDING", "PARSING", "INDEXING", "EMBEDDING"]);
+const PROGRESS_FLOOR_BY_STATUS: Record<string, number> = {
+  PENDING: 5,
+  PARSING: 15,
+  INDEXING: 45,
+  EMBEDDING: 45,
+};
+const PROGRESS_CAP_BY_STATUS: Record<string, number> = {
+  PENDING: 20,
+  PARSING: 45,
+  INDEXING: 95,
+  EMBEDDING: 95,
+};
+
+function isProcessingStatus(status?: string) {
+  return PROCESSING_STATUSES.has(status || "");
+}
+
 const KnowledgeBaseView: React.FC = () => {
   const { knowledgeBaseId } = useParams<{ knowledgeBaseId?: string }>();
   const { knowledgeBases } = useKnowledgeBases();
@@ -33,6 +51,7 @@ const KnowledgeBaseView: React.FC = () => {
     useDocuments(knowledgeBaseId);
 
   const [uploading, setUploading] = useState(false);
+  const [displayProgressById, setDisplayProgressById] = useState<Record<string, number>>({});
 
   // 查找当前知识库的详细信息
   const currentKnowledgeBase = useMemo(() => {
@@ -42,6 +61,54 @@ const KnowledgeBaseView: React.FC = () => {
       null
     );
   }, [knowledgeBaseId, knowledgeBases]);
+
+  useEffect(() => {
+    setDisplayProgressById((current) => {
+      const next: Record<string, number> = {};
+      for (const document of documents) {
+        const status = document.status || "PENDING";
+        const serverProgress = document.progress ?? 0;
+        if (status === "COMPLETED") {
+          next[document.id] = 100;
+        } else if (status === "FAILED") {
+          next[document.id] = 0;
+        } else if (isProcessingStatus(status)) {
+          next[document.id] = Math.max(
+            current[document.id] ?? 0,
+            serverProgress,
+            PROGRESS_FLOOR_BY_STATUS[status] ?? 5,
+          );
+        } else {
+          next[document.id] = serverProgress;
+        }
+      }
+      return next;
+    });
+  }, [documents]);
+
+  useEffect(() => {
+    const processingDocs = documents.filter((document) =>
+      isProcessingStatus(document.status),
+    );
+    if (processingDocs.length === 0) {
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      setDisplayProgressById((current) => {
+        const next = { ...current };
+        for (const document of processingDocs) {
+          const status = document.status || "PENDING";
+          const cap = PROGRESS_CAP_BY_STATUS[status] ?? 95;
+          const currentProgress = next[document.id] ?? document.progress ?? 0;
+          next[document.id] = Math.min(currentProgress + 1, cap);
+        }
+        return next;
+      });
+    }, 800);
+
+    return () => window.clearInterval(timer);
+  }, [documents]);
 
   // 处理文件上传
   const handleUpload: UploadProps["customRequest"] = async (options) => {
@@ -79,11 +146,12 @@ const KnowledgeBaseView: React.FC = () => {
   // 表格列定义
   const renderDocumentStatus = (record: DocumentVO) => {
     const status = record.status || "PENDING";
-    if (["PENDING", "PARSING", "INDEXING", "EMBEDDING"].includes(status)) {
+    if (isProcessingStatus(status)) {
+      const displayProgress = displayProgressById[record.id] ?? record.progress ?? 0;
       return (
         <div className="min-w-[140px]">
           <Tag color="processing">{status}</Tag>
-          <Progress percent={record.progress ?? 0} size="small" showInfo={false} />
+          <Progress percent={displayProgress} size="small" status="active" />
         </div>
       );
     }

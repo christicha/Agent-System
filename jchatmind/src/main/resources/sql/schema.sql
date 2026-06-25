@@ -136,6 +136,9 @@ ON document (kb_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_document_status_updated_at
 ON document (status, updated_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_document_kb_id_status_updated_at
+ON document (kb_id, status, updated_at DESC);
+
 CREATE INDEX IF NOT EXISTS idx_knowledge_base_user_id_updated_at
 ON knowledge_base (user_id, updated_at DESC);
 

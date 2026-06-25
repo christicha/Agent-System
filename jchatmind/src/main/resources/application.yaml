@@ -6,6 +6,9 @@ spring:
       charset: UTF-8
       enabled: true
       force: true
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 60MB
   datasource:
     url: jdbc:postgresql://192.168.189.198:5432/jchatmind
     username: user
