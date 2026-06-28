@@ -188,14 +188,6 @@ public class JChatMindV2 extends JChatMindV1 {
                 .collect(Collectors.joining("\n"));
         
 //        log.info("工具调用结果：{}", result);
-        
-        // 检查是否有终止工具调用
-        if (toolResponseMessage.getResponses()
-                .stream()
-                .anyMatch(resp -> resp.name().equals("terminate"))) {
-            this.agentState = AgentState.FINISHED;
-            log.info("任务结束");
-        }
     }
     
     /**

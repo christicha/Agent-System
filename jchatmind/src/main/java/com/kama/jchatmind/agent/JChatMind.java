@@ -114,9 +114,6 @@ public class JChatMind {
 
     private boolean modelOutputRetryRequested = false;
 
-    private String successfulWeatherFallback;
-
-    private boolean finalAnswerPersisted;
 
     public JChatMind() {
     }
@@ -238,9 +235,6 @@ public class JChatMind {
             CreateChatMessageResponse chatMessage = chatMessageFacadeService.createChatMessage(chatMessageDTO);
             chatMessageDTO.setId(chatMessage.getChatMessageId());
             pendingChatMessages.add(chatMessageDTO);
-            if (!toolCall && StringUtils.hasText(assistantMessage.getText())) {
-                finalAnswerPersisted = true;
-            }
         } else if (message instanceof ToolResponseMessage toolResponseMessage) {
             // 持久化 ToolResponseMessage
             for (ToolResponseMessage.ToolResponse toolResponse : toolResponseMessage.getResponses()) {
@@ -375,7 +369,7 @@ public class JChatMind {
 
                 【最终回答规则】
                 - 工具执行完成后，必须直接输出面向用户的自然语言最终回答。
-                - 不要调用 directAnswer 或 terminate；没有下一步工具时直接输出回答文本。
+                - 没有下一步工具时直接输出回答文本。
                 """.formatted(this.availableKbs + "\nEnabled skills: " + formatSkillsForPrompt()
                         + "\nOnly the skills selected by the configured skill router for this user request are listed above. "
                         + "Their knowledge bases are merged into the available knowledge bases. "
@@ -464,20 +458,6 @@ public class JChatMind {
         saveMessage(toolResponseMessage);
         refreshPendingMessages();
 
-        captureSuccessfulWeatherFallback(toolResponseMessage);
-
-        if (containsToolResponse(toolResponseMessage, "terminate") && !finalAnswerPersisted) {
-            if (StringUtils.hasText(successfulWeatherFallback)) {
-                publishFallbackAnswer(successfulWeatherFallback);
-            } else {
-                this.chatMemory.add(
-                        this.chatSessionId,
-                        new SystemMessage("不要再次调用 terminate。请根据已有结果直接输出面向用户的最终回答文本。")
-                );
-                sendAgentStatus(SseMessage.Type.AI_THINKING, "正在整理最终回答", false);
-            }
-            return;
-        }
 
         ToolRetryDecision retryDecision = evaluateToolRetryDecision(toolResponseMessage);
         if (retryDecision.retryExhausted()) {
@@ -537,11 +517,6 @@ public class JChatMind {
                 sendAgentStatus(SseMessage.Type.AI_DONE, "任务已完成", true);
             }
         } catch (Exception e) {
-            if (StringUtils.hasText(successfulWeatherFallback)) {
-                log.warn("Model failed after a successful weather query; publishing fallback answer", e);
-                publishFallbackAnswer(successfulWeatherFallback);
-                return;
-            }
             agentState = AgentState.ERROR;
             sendAgentStatus(SseMessage.Type.AI_ERROR, "Agent 执行异常：" + e.getMessage(), true);
             log.error("Error running agent", e);
@@ -593,11 +568,6 @@ public class JChatMind {
     }
 
     private void handleInvalidModelOutput(InvalidOutput invalidOutput) {
-        if (StringUtils.hasText(successfulWeatherFallback)) {
-            publishFallbackAnswer(successfulWeatherFallback);
-            return;
-        }
-
         String retryKey = invalidOutput.reason();
         int retryTimes = invalidOutputFailureCounts.getOrDefault(retryKey, 0) + 1;
         invalidOutputFailureCounts.put(retryKey, retryTimes);
@@ -653,56 +623,6 @@ public class JChatMind {
             log.debug("工具返回不是 ToolResult JSON, tool={}, response={}", response.name(), response.responseData());
             return null;
         }
-    }
-
-    private void captureSuccessfulWeatherFallback(ToolResponseMessage toolResponseMessage) {
-        for (ToolResponseMessage.ToolResponse response : toolResponseMessage.getResponses()) {
-            if (!"weather".equals(response.name())) {
-                continue;
-            }
-            try {
-                JsonNode toolResult = objectMapper.readTree(response.responseData());
-                if (!toolResult.path("success").asBoolean(false)) {
-                    continue;
-                }
-                JsonNode weather = objectMapper.readTree(toolResult.path("result").asText(""));
-                JsonNode lives = weather.path("lives");
-                if (lives.isArray() && !lives.isEmpty()) {
-                    JsonNode live = lives.get(0);
-                    successfulWeatherFallback = String.format(
-                            "%s当前天气：%s，温度%s℃，湿度%s%%，%s风%s级。数据更新时间：%s。",
-                            live.path("city").asText("该地区"),
-                            live.path("weather").asText("未知"),
-                            live.path("temperature").asText("--"),
-                            live.path("humidity").asText("--"),
-                            live.path("winddirection").asText(""),
-                            live.path("windpower").asText("--"),
-                            live.path("reporttime").asText("未知")
-                    );
-                    return;
-                }
-            } catch (Exception e) {
-                log.debug("Unable to build weather fallback response: {}", response.responseData(), e);
-            }
-        }
-    }
-
-    private boolean containsToolResponse(ToolResponseMessage message, String toolName) {
-        return message.getResponses()
-                .stream()
-                .anyMatch(response -> toolName.equals(response.name()));
-    }
-
-    private void publishFallbackAnswer(String answer) {
-        AssistantMessage fallback = new AssistantMessage(answer);
-        saveMessage(fallback);
-        refreshPendingMessages();
-        invalidOutputFailureCounts.clear();
-        modelOutputRetryRequested = false;
-        finalAnswerPersisted = true;
-        agentState = AgentState.FINISHED;
-        sendAgentStatus(SseMessage.Type.AI_DONE, "天气查询已完成", true);
-        log.info("Published weather fallback answer because the model did not return usable final text");
     }
 
     private List<Message> sanitizeMessagesForModel(List<Message> messages) {

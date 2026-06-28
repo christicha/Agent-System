@@ -167,8 +167,6 @@ public class JChatMindFactory {
         List<Tool> runtimeTools = toolFacadeService.getFixedTools()
                 .stream()
                 .filter(tool -> !"KnowledgeTool".equals(tool.getName()))
-                .filter(tool -> !"directAnswer".equals(tool.getName()))
-                .filter(tool -> !"terminate".equals(tool.getName()))
                 .collect(Collectors.toCollection(ArrayList::new));
         runtimeTools.add(new ScopedKnowledgeTool(ragService, runtimeKbIds));
 
