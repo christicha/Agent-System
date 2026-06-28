@@ -15,7 +15,7 @@ import java.util.Map;
 
 @Service
 public class RagServiceImpl implements RagService {
-    private static final int FINAL_RESULT_LIMIT = 3;
+    private static final int FINAL_RESULT_LIMIT = 5;
     private static final int RECALL_LIMIT = 20;
     private static final int RRF_K = 60;
 

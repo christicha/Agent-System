@@ -12,6 +12,8 @@ import lombok.AllArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.util.Assert;
 
+import java.util.List;
+
 @Component
 @AllArgsConstructor
 public class AgentConverter {
@@ -22,6 +24,9 @@ public class AgentConverter {
         Assert.notNull(agentDTO, "AgentDTO cannot be null");
         Assert.notNull(agentDTO.getAllowedTools(), "Allowed tools cannot be null");
         Assert.notNull(agentDTO.getAllowedKbs(), "Allowed kbs cannot be null");
+        if (agentDTO.getAllowedSkills() == null) {
+            agentDTO.setAllowedSkills(List.of());
+        }
         Assert.notNull(agentDTO.getChatOptions(), "Chat options cannot be null");
         Assert.notNull(agentDTO.getModel(), "Model cannot be null");
 
@@ -33,6 +38,7 @@ public class AgentConverter {
                 .model(agentDTO.getModel())
                 .allowedTools(objectMapper.writeValueAsString(agentDTO.getAllowedTools()))
                 .allowedKbs(objectMapper.writeValueAsString(agentDTO.getAllowedKbs()))
+                .allowedSkills(objectMapper.writeValueAsString(agentDTO.getAllowedSkills()))
                 .chatOptions(objectMapper.writeValueAsString(agentDTO.getChatOptions()))
                 .createdAt(agentDTO.getCreatedAt())
                 .updatedAt(agentDTO.getUpdatedAt())
@@ -43,6 +49,7 @@ public class AgentConverter {
         Assert.notNull(agent, "Agent cannot be null");
         Assert.notNull(agent.getAllowedTools(), "Allowed tools cannot be null");
         Assert.notNull(agent.getAllowedKbs(), "Allowed kbs cannot be null");
+        String allowedSkills = agent.getAllowedSkills() == null ? "[]" : agent.getAllowedSkills();
         Assert.notNull(agent.getChatOptions(), "Chat options cannot be null");
         Assert.notNull(agent.getModel(), "Model cannot be null");
 
@@ -54,6 +61,7 @@ public class AgentConverter {
                 .model(agent.getModel())
                 .allowedTools(objectMapper.readValue(agent.getAllowedTools(), new TypeReference<>(){}))
                 .allowedKbs(objectMapper.readValue(agent.getAllowedKbs(), new TypeReference<>(){}))
+                .allowedSkills(objectMapper.readValue(allowedSkills, new TypeReference<>(){}))
                 .chatOptions(objectMapper.readValue(agent.getChatOptions(), AgentDTO.ChatOptions.class))
                 .createdAt(agent.getCreatedAt())
                 .updatedAt(agent.getUpdatedAt())
@@ -69,6 +77,7 @@ public class AgentConverter {
                 .model(dto.getModel())
                 .allowedTools(dto.getAllowedTools())
                 .allowedKbs(dto.getAllowedKbs())
+                .allowedSkills(dto.getAllowedSkills())
                 .chatOptions(dto.getChatOptions())
                 .build();
     }
@@ -81,6 +90,9 @@ public class AgentConverter {
         Assert.notNull(request, "CreateAgentRequest cannot be null");
         Assert.notNull(request.getAllowedTools(), "Allowed tools cannot be null");
         Assert.notNull(request.getAllowedKbs(), "Allowed kbs cannot be null");
+        if (request.getAllowedSkills() == null) {
+            request.setAllowedSkills(List.of());
+        }
         Assert.notNull(request.getChatOptions(), "Chat options cannot be null");
         Assert.notNull(request.getModel(), "Model cannot be null");
 
@@ -91,6 +103,7 @@ public class AgentConverter {
                 .model(request.getModel())
                 .allowedTools(request.getAllowedTools())
                 .allowedKbs(request.getAllowedKbs())
+                .allowedSkills(request.getAllowedSkills())
                 .chatOptions(request.getChatOptions())
                 .build();
     }
@@ -116,6 +129,9 @@ public class AgentConverter {
         }
         if (request.getAllowedKbs() != null) {
             dto.setAllowedKbs(request.getAllowedKbs());
+        }
+        if (request.getAllowedSkills() != null) {
+            dto.setAllowedSkills(request.getAllowedSkills());
         }
         if (request.getChatOptions() != null) {
             dto.setChatOptions(request.getChatOptions());

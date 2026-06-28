@@ -22,5 +22,7 @@ public class AgentVO {
 
     private List<String> allowedKbs;
 
+    private List<String> allowedSkills;
+
     private com.kama.jchatmind.model.dto.AgentDTO.ChatOptions chatOptions;
 }

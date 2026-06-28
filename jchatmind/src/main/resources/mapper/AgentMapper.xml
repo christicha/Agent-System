@@ -13,6 +13,7 @@
         <result property="model" column="model" jdbcType="VARCHAR"/>
         <result property="allowedTools" column="allowed_tools" jdbcType="VARCHAR"/>
         <result property="allowedKbs" column="allowed_kbs" jdbcType="VARCHAR"/>
+        <result property="allowedSkills" column="allowed_skills" jdbcType="VARCHAR"/>
         <result property="chatOptions" column="chat_options" jdbcType="VARCHAR"/>
         <result property="createdAt" column="created_at" jdbcType="TIMESTAMP"/>
         <result property="updatedAt" column="updated_at" jdbcType="TIMESTAMP"/>
@@ -21,7 +22,7 @@
     <sql id="Base_Column_List">
         id,user_id,name,description,
         system_prompt,model,allowed_tools,
-        allowed_kbs,chat_options,created_at,
+        allowed_kbs,allowed_skills,chat_options,created_at,
         updated_at
     </sql>
 
@@ -35,6 +36,7 @@
          model,
          allowed_tools,
          allowed_kbs,
+         allowed_skills,
          chat_options,
          created_at,
          updated_at)
@@ -46,6 +48,7 @@
                 #{model},
                 CAST(#{allowedTools} AS jsonb),
                 CAST(#{allowedKbs} AS jsonb),
+                CAST(#{allowedSkills} AS jsonb),
                 CAST(#{chatOptions} AS jsonb),
                 #{createdAt},
                 #{updatedAt})
@@ -60,6 +63,7 @@
                model,
                allowed_tools::text AS allowed_tools,
                allowed_kbs::text   AS allowed_kbs,
+               allowed_skills::text AS allowed_skills,
                chat_options::text  AS chat_options,
                created_at,
                updated_at
@@ -76,6 +80,7 @@
                model,
                allowed_tools::text AS allowed_tools,
                allowed_kbs::text   AS allowed_kbs,
+               allowed_skills::text AS allowed_skills,
                chat_options::text  AS chat_options,
                created_at,
                updated_at
@@ -93,6 +98,7 @@
                model,
                allowed_tools::text AS allowed_tools,
                allowed_kbs::text   AS allowed_kbs,
+               allowed_skills::text AS allowed_skills,
                chat_options::text  AS chat_options,
                created_at,
                updated_at
@@ -109,6 +115,7 @@
                model,
                allowed_tools::text AS allowed_tools,
                allowed_kbs::text   AS allowed_kbs,
+               allowed_skills::text AS allowed_skills,
                chat_options::text  AS chat_options,
                created_at,
                updated_at
@@ -154,6 +161,10 @@
                 allowed_kbs = CAST(#{allowedKbs} AS jsonb),
             </if>
 
+            <if test="allowedSkills != null">
+                allowed_skills = CAST(#{allowedSkills} AS jsonb),
+            </if>
+
             <if test="chatOptions != null">
                 chat_options = CAST(#{chatOptions} AS jsonb),
             </if>
@@ -185,6 +196,10 @@
 
             <if test="agent.allowedKbs != null">
                 allowed_kbs = CAST(#{agent.allowedKbs} AS jsonb),
+            </if>
+
+            <if test="agent.allowedSkills != null">
+                allowed_skills = CAST(#{agent.allowedSkills} AS jsonb),
             </if>
 
             <if test="agent.chatOptions != null">

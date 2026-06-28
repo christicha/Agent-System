@@ -2,6 +2,9 @@ package com.kama.jchatmind.agent;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.kama.jchatmind.agent.context.ConversationContextBuilder;
+import com.kama.jchatmind.model.entity.Skill;
+import com.kama.jchatmind.service.SkillService;
+import com.kama.jchatmind.service.SkillRouterService;
 import com.kama.jchatmind.agent.tools.ScopedKnowledgeTool;
 import com.kama.jchatmind.agent.tools.Tool;
 import com.kama.jchatmind.config.ChatClientRegistry;
@@ -11,7 +14,6 @@ import com.kama.jchatmind.converter.KnowledgeBaseConverter;
 import com.kama.jchatmind.mapper.AgentMapper;
 import com.kama.jchatmind.mapper.KnowledgeBaseMapper;
 import com.kama.jchatmind.model.dto.AgentDTO;
-import com.kama.jchatmind.model.dto.ChatMessageDTO;
 import com.kama.jchatmind.model.dto.KnowledgeBaseDTO;
 import com.kama.jchatmind.model.entity.Agent;
 import com.kama.jchatmind.model.entity.KnowledgeBase;
@@ -48,6 +50,8 @@ public class JChatMindFactory {
     private final ChatMessageConverter chatMessageConverter;
     private final RagService ragService;
     private final ConversationContextBuilder conversationContextBuilder;
+    private final SkillService skillService;
+    private final SkillRouterService skillRouterService;
 
     // 运行时 Agent 配置
     public JChatMindFactory(
@@ -61,7 +65,9 @@ public class JChatMindFactory {
             ChatMessageFacadeService chatMessageFacadeService,
             ChatMessageConverter chatMessageConverter,
             RagService ragService,
-            ConversationContextBuilder conversationContextBuilder
+            ConversationContextBuilder conversationContextBuilder,
+            SkillService skillService,
+            SkillRouterService skillRouterService
     ) {
         this.chatClientRegistry = chatClientRegistry;
         this.sseService = sseService;
@@ -74,6 +80,8 @@ public class JChatMindFactory {
         this.chatMessageConverter = chatMessageConverter;
         this.ragService = ragService;
         this.conversationContextBuilder = conversationContextBuilder;
+        this.skillService = skillService;
+        this.skillRouterService = skillRouterService;
     }
 
     private Agent loadAgent(String agentId) {
@@ -131,7 +139,30 @@ public class JChatMindFactory {
         return kbDTOs;
     }
 
-    private List<Tool> resolveRuntimeTools(AgentDTO agentConfig) {
+    private List<KnowledgeBaseDTO> resolveSkillKnowledgeBases(List<Skill> skills) {
+        if (skills == null || skills.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<String> kbIds = skills.stream()
+                .map(Skill::getKbId)
+                .filter(Objects::nonNull)
+                .toList();
+        if (kbIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<KnowledgeBase> knowledgeBases = knowledgeBaseMapper.selectByIdBatch(kbIds);
+        List<KnowledgeBaseDTO> kbDTOs = new ArrayList<>();
+        try {
+            for (KnowledgeBase knowledgeBase : knowledgeBases) {
+                kbDTOs.add(knowledgeBaseConverter.toDTO(knowledgeBase));
+            }
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+        return kbDTOs;
+    }
+
+    private List<Tool> resolveRuntimeTools(AgentDTO agentConfig, List<String> runtimeKbIds) {
         // 固定工具（系统强制）
         List<Tool> runtimeTools = toolFacadeService.getFixedTools()
                 .stream()
@@ -139,7 +170,7 @@ public class JChatMindFactory {
                 .filter(tool -> !"directAnswer".equals(tool.getName()))
                 .filter(tool -> !"terminate".equals(tool.getName()))
                 .collect(Collectors.toCollection(ArrayList::new));
-        runtimeTools.add(new ScopedKnowledgeTool(ragService, agentConfig.getAllowedKbs()));
+        runtimeTools.add(new ScopedKnowledgeTool(ragService, runtimeKbIds));
 
         // 可选工具（按 Agent 配置）
         List<String> allowedToolNames = agentConfig.getAllowedTools();
@@ -189,6 +220,7 @@ public class JChatMindFactory {
             AgentDTO agentConfig,
             List<Message> memory,
             List<KnowledgeBaseDTO> knowledgeBases,
+            List<Skill> skills,
             List<ToolCallback> toolCallbacks,
             String chatSessionId,
             String turnId
@@ -208,6 +240,7 @@ public class JChatMindFactory {
                 memory,
                 toolCallbacks,
                 knowledgeBases,
+                skills,
                 chatSessionId,
                 turnId,
                 sseService,
@@ -226,8 +259,21 @@ public class JChatMindFactory {
 
         // 解析 agent 的支持的知识库
         List<KnowledgeBaseDTO> knowledgeBases = resolveRuntimeKnowledgeBases(agentConfig, agent.getUserId());
+        List<Skill> allowedSkills = skillService.findSkillsForAgent(agentConfig.getAllowedSkills(), agent.getUserId());
+        List<Skill> skills = skillRouterService.route(currentUserInput, allowedSkills);
+        log.info("Agent skill routing: agentId={}, sessionId={}, allowedSkills={}, activatedSkills={}",
+                agentId,
+                chatSessionId,
+                formatSkillNames(allowedSkills),
+                formatSkillNames(skills));
+        knowledgeBases = new ArrayList<>(knowledgeBases);
+        knowledgeBases.addAll(resolveSkillKnowledgeBases(skills));
+        List<String> runtimeKbIds = knowledgeBases.stream()
+                .map(KnowledgeBaseDTO::getId)
+                .filter(Objects::nonNull)
+                .toList();
         // 解析 agent 支持的工具调用
-        List<Tool> runtimeTools = resolveRuntimeTools(agentConfig);
+        List<Tool> runtimeTools = resolveRuntimeTools(agentConfig, runtimeKbIds);
         // 将工具调用转换成 ToolCallback 的形式
         List<ToolCallback> toolCallbacks = buildToolCallbacks(runtimeTools);
 
@@ -236,9 +282,19 @@ public class JChatMindFactory {
                 agentConfig,
                 memory,
                 knowledgeBases,
+                skills,
                 toolCallbacks,
                 chatSessionId,
                 turnId
         );
+    }
+
+    private String formatSkillNames(List<Skill> skills) {
+        if (skills == null || skills.isEmpty()) {
+            return "[]";
+        }
+        return skills.stream()
+                .map(skill -> skill.getName() + "(" + skill.getId() + ")")
+                .collect(Collectors.joining(", ", "[", "]"));
     }
 }

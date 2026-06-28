@@ -5,6 +5,7 @@ import SideMenu from "./SideMenu.tsx";
 import Content from "../layout/Content.tsx";
 import AgentChatView from "./views/AgentChatView.tsx";
 import KnowledgeBaseView from "./views/KnowledgeBaseView.tsx";
+import SkillView from "./views/SkillView.tsx";
 
 interface JChatMindLayoutProps {
   currentUserEmail: string;
@@ -31,6 +32,7 @@ export default function JChatMindLayout({
             path="/knowledge-base/:knowledgeBaseId"
             element={<KnowledgeBaseView />}
           />
+          <Route path="/skills" element={<SkillView />} />
         </Routes>
       </Content>
     </Layout>

@@ -43,6 +43,7 @@ const SideMenu: React.FC<SideMenuProps> = ({ currentUserEmail, onLogout }) => {
   const [activeKey, setActiveKey] = useState(() => {
     if (location.pathname.startsWith("/agent")) return "agent";
     if (location.pathname.startsWith("/knowledge-base")) return "knowledgeBase";
+    if (location.pathname.startsWith("/skills")) return "skills";
     if (location.pathname.startsWith("/chat")) return "chat";
     return "agent";
   });
@@ -99,6 +100,17 @@ const SideMenu: React.FC<SideMenuProps> = ({ currentUserEmail, onLogout }) => {
           }}
           onDeleteKnowledgeBase={deleteKnowledgeBaseHandle}
         />
+      ),
+    },
+    {
+      key: "skills",
+      label: <span className="select-none">Skills</span>,
+      children: (
+        <div className="p-3">
+          <Button type="primary" block onClick={() => navigate("/skills")}>
+            管理 Skill
+          </Button>
+        </div>
       ),
     },
   ];

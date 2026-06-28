@@ -7,10 +7,12 @@ import {
   type ChatModelVO,
   type CreateAgentRequest,
   type ModelType,
+  type SkillVO,
   type ToolVO,
   type UpdateAgentRequest,
   getModels,
   getOptionalTools,
+  getSkills,
   reloadModels,
 } from "../../api/api.ts";
 import { useKnowledgeBases } from "../../hooks/useKnowledgeBases.ts";
@@ -28,6 +30,7 @@ const menuItems = [
   { key: "model", label: "模型设置" },
   { key: "knowledge", label: "知识库设置" },
   { key: "tools", label: "工具调用" },
+  { key: "skills", label: "Skill" },
 ];
 
 const defaultFormData: CreateAgentRequest = {
@@ -37,6 +40,7 @@ const defaultFormData: CreateAgentRequest = {
   model: "",
   allowedTools: [],
   allowedKbs: [],
+  allowedSkills: [],
   chatOptions: {
     temperature: 0.7,
     topP: 1.0,
@@ -54,6 +58,7 @@ const AddAgentModal: React.FC<AddAgentModalProps> = ({
   const [selectedKey, setSelectedKey] = useState("base");
   const { knowledgeBases } = useKnowledgeBases();
   const [tools, setTools] = useState<ToolVO[]>([]);
+  const [skills, setSkills] = useState<SkillVO[]>([]);
   const [models, setModels] = useState<ChatModelVO[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -98,6 +103,7 @@ const AddAgentModal: React.FC<AddAgentModalProps> = ({
         model: editingAgent.model,
         allowedTools: editingAgent.allowedTools || [],
         allowedKbs: editingAgent.allowedKbs || [],
+        allowedSkills: editingAgent.allowedSkills || [],
         chatOptions: editingAgent.chatOptions || defaultFormData.chatOptions,
       });
     } else {
@@ -117,6 +123,15 @@ const AddAgentModal: React.FC<AddAgentModalProps> = ({
         setTools(resp.tools);
       } catch (error) {
         console.error("Failed to fetch tools:", error);
+      }
+    }
+
+    async function fetchSkills() {
+      try {
+        const resp = await getSkills();
+        setSkills(resp.skills);
+      } catch (error) {
+        console.error("Failed to fetch skills:", error);
       }
     }
 
@@ -143,6 +158,7 @@ const AddAgentModal: React.FC<AddAgentModalProps> = ({
     }
 
     fetchTools();
+    fetchSkills();
     fetchModelsOnOpen();
   }, [open]);
 
@@ -314,6 +330,19 @@ const AddAgentModal: React.FC<AddAgentModalProps> = ({
                 }))}
                 selectedIds={formData.allowedKbs || []}
                 onChange={(allowedKbs) => setFormData({ ...formData, allowedKbs })}
+              />
+            )}
+
+            {selectedKey === "skills" && (
+              <SelectableList
+                emptyText="暂无 Skill，请先上传 Skill"
+                items={skills.map((skill) => ({
+                  id: skill.id,
+                  title: skill.name,
+                  description: `${skill.description || ""} 知识源: ${skill.knowledgeBaseId}`,
+                }))}
+                selectedIds={formData.allowedSkills || []}
+                onChange={(allowedSkills) => setFormData({ ...formData, allowedSkills })}
               />
             )}
 

@@ -26,10 +26,10 @@
         created_at,updated_at
     </sql>
 
-    <insert id="insert" parameterType="com.kama.jchatmind.model.entity.Document"
-            keyColumn="id" keyProperty="id" useGeneratedKeys="true">
+    <insert id="insert" parameterType="com.kama.jchatmind.model.entity.Document">
         INSERT INTO document
         (
+            id,
             kb_id,
             filename,
             filetype,
@@ -44,6 +44,7 @@
         )
         VALUES
             (
+                CAST(#{id} AS uuid),
                 CAST(#{kbId} AS uuid),
                 #{filename},
                 #{filetype},

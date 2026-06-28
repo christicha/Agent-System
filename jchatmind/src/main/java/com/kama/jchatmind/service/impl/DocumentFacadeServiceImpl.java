@@ -25,6 +25,7 @@ import java.io.IOException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 @Service
 @AllArgsConstructor
@@ -64,6 +65,7 @@ public class DocumentFacadeServiceImpl implements DocumentFacadeService {
             LocalDateTime now = LocalDateTime.now();
             document.setCreatedAt(now);
             document.setUpdatedAt(now);
+            document.setId(UUID.randomUUID().toString());
 
             int result = documentMapper.insert(document);
             if (result <= 0) {
@@ -101,6 +103,7 @@ public class DocumentFacadeServiceImpl implements DocumentFacadeService {
                     .build();
 
             Document document = documentConverter.toEntity(documentDTO);
+            document.setId(UUID.randomUUID().toString());
             document.setStatus("PENDING");
             document.setProgress(0);
             document.setCreatedAt(now);

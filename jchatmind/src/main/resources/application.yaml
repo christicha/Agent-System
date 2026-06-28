@@ -116,6 +116,29 @@ rag:
     model-name: BAAI/bge-reranker-base
     timeout-seconds: 60
 
+skill:
+  storage:
+    base-path: ./data/skills
+  models:
+    metadata:
+      id: skill-metadata-deepseek-chat
+      label: skill-metadata-deepseek-chat
+      provider: openai
+      model: deepseek-chat
+      base-url: https://api.deepseek.com
+      api-key: sk-ad1a7b32b3f2419db17ed342a23b6b06
+      connect-timeout-seconds: 30
+      read-timeout-seconds: 120
+    router:
+      id: skill-router-deepseek-chat
+      label: skill-router-deepseek-chat
+      provider: openai
+      model: deepseek-chat
+      base-url: https://api.deepseek.com
+      api-key: sk-ad1a7b32b3f2419db17ed342a23b6b06
+      connect-timeout-seconds: 30
+      read-timeout-seconds: 120
+
 amap:
   weather:
     key: 194a3913f4d58bf7fc4bbabbd30ad8b5

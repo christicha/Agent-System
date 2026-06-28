@@ -2,6 +2,8 @@ package com.kama.jchatmind.service.impl;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.kama.jchatmind.auth.CurrentUser;
+import com.kama.jchatmind.model.entity.Skill;
+import com.kama.jchatmind.service.SkillService;
 import com.kama.jchatmind.agent.tools.Tool;
 import com.kama.jchatmind.config.ChatModelConfigLoader;
 import com.kama.jchatmind.config.ChatClientRegistry;
@@ -40,6 +42,7 @@ public class AgentFacadeServiceImpl implements AgentFacadeService {
     private final ChatClientRegistry chatClientRegistry;
     private final ChatModelConfigLoader chatModelConfigLoader;
     private final ToolFacadeService toolFacadeService;
+    private final SkillService skillService;
     private final CurrentUser currentUser;
 
     @Override
@@ -67,6 +70,7 @@ public class AgentFacadeServiceImpl implements AgentFacadeService {
             validateModel(agentDTO.getModel());
             validateAllowedTools(agentDTO.getAllowedTools());
             validateAllowedKnowledgeBases(agentDTO.getAllowedKbs(), userId);
+            validateAllowedSkills(agentDTO.getAllowedSkills(), userId);
 
             Agent agent = agentConverter.toEntity(agentDTO);
             agent.setId(UUID.randomUUID().toString());
@@ -120,6 +124,7 @@ public class AgentFacadeServiceImpl implements AgentFacadeService {
             validateModel(agentDTO.getModel());
             validateAllowedTools(agentDTO.getAllowedTools());
             validateAllowedKnowledgeBases(agentDTO.getAllowedKbs(), userId);
+            validateAllowedSkills(agentDTO.getAllowedSkills(), userId);
 
             Agent updatedAgent = agentConverter.toEntity(agentDTO);
             updatedAgent.setId(existingAgent.getId());
@@ -185,6 +190,31 @@ public class AgentFacadeServiceImpl implements AgentFacadeService {
         for (String kbId : allowedKbs) {
             if (!accessibleIds.contains(kbId)) {
                 throw new BizException("Knowledge base does not exist or is not accessible: " + kbId);
+            }
+        }
+    }
+
+    private void validateAllowedSkills(List<String> allowedSkills, String userId) {
+        if (allowedSkills == null || allowedSkills.isEmpty()) {
+            return;
+        }
+        Set<String> seenSkillIds = new HashSet<>();
+        for (String skillId : allowedSkills) {
+            if (skillId == null || skillId.isBlank()) {
+                throw new BizException("Skill id cannot be empty");
+            }
+            if (!seenSkillIds.add(skillId)) {
+                throw new BizException("Duplicate skill in agent config: " + skillId);
+            }
+        }
+        List<Skill> skills = skillService.findSkillsForAgent(allowedSkills, userId);
+        Set<String> accessibleIds = new HashSet<>();
+        for (Skill skill : skills) {
+            accessibleIds.add(skill.getId());
+        }
+        for (String skillId : allowedSkills) {
+            if (!accessibleIds.contains(skillId)) {
+                throw new BizException("Skill does not exist or is not accessible: " + skillId);
             }
         }
     }

@@ -99,6 +99,7 @@ export interface CreateAgentRequest {
   model: ModelType;
   allowedTools?: string[];
   allowedKbs?: string[];
+  allowedSkills?: string[];
   chatOptions?: ChatOptions;
 }
 
@@ -109,6 +110,7 @@ export interface UpdateAgentRequest {
   model?: ModelType;
   allowedTools?: string[];
   allowedKbs?: string[];
+  allowedSkills?: string[];
   chatOptions?: ChatOptions;
 }
 
@@ -124,6 +126,7 @@ export interface AgentVO {
   model: ModelType;
   allowedTools?: string[];
   allowedKbs?: string[];
+  allowedSkills?: string[];
   chatOptions?: ChatOptions;
   createdAt?: string;
   updatedAt?: string;
@@ -455,6 +458,64 @@ export async function uploadDocument(
  */
 export async function deleteDocument(documentId: string): Promise<void> {
   return del<void>(`/documents/${documentId}`);
+}
+
+export interface SkillVO {
+  id: string;
+  name: string;
+  description?: string;
+  knowledgeBaseId: string;
+  whenToUse?: string;
+  howToUse?: string;
+  constraints?: string;
+  outputFormat?: string;
+  uploadStatus?: string;
+  status?: string;
+  totalDocuments?: number;
+  completedDocuments?: number;
+  failedDocuments?: number;
+  indexingDocuments?: number;
+  indexProgress?: number;
+}
+
+export interface GetSkillsResponse {
+  skills: SkillVO[];
+}
+
+export interface CreateSkillResponse {
+  skillId: string;
+}
+
+export async function getSkills(): Promise<GetSkillsResponse> {
+  return get<GetSkillsResponse>("/skills");
+}
+
+export async function uploadSkill(file: File): Promise<CreateSkillResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+
+  const response = await fetch(`${BASE_URL}/skills/upload`, {
+    method: "POST",
+    headers: {
+      ...getAuthHeaders(),
+    },
+    body: formData,
+  });
+
+  if (!response.ok) {
+    throw new Error(`HTTP error! status: ${response.status}`);
+  }
+
+  const apiResponse = await response.json();
+  if (apiResponse.code !== 200) {
+    throw new Error(apiResponse.message || "Skill 上传失败");
+  }
+
+  return apiResponse.data;
+}
+
+export async function deleteSkill(skillId: string): Promise<void> {
+  return del<void>(`/skills/${skillId}`);
 }
 
 /**

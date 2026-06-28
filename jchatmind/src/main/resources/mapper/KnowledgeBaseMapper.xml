@@ -92,6 +92,7 @@
             updated_at
         FROM knowledge_base
         WHERE user_id = CAST(#{userId} AS uuid)
+          AND COALESCE(metadata ->> 'sourceType', 'USER_KB') != 'SKILL_KB'
         ORDER BY updated_at DESC
     </select>
 

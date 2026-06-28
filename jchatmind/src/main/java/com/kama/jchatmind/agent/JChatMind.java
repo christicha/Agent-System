@@ -2,6 +2,8 @@ package com.kama.jchatmind.agent;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.kama.jchatmind.model.dto.SkillMetadata;
+import com.kama.jchatmind.model.entity.Skill;
 import com.kama.jchatmind.agent.output.AgentOutput;
 import com.kama.jchatmind.agent.output.AgentOutputClassifier;
 import com.kama.jchatmind.agent.output.FinalAnswerOutput;
@@ -63,6 +65,8 @@ public class JChatMind {
 
     // 可访问的知识库
     private List<KnowledgeBaseDTO> availableKbs;
+
+    private List<Skill> availableSkills;
 
     // 工具调用管理器
     private ToolCallingManager toolCallingManager;
@@ -127,6 +131,7 @@ public class JChatMind {
                      List<Message> memory,
                       List<ToolCallback> availableTools,
                       List<KnowledgeBaseDTO> availableKbs,
+                      List<Skill> availableSkills,
                       String chatSessionId,
                       String turnId,
                       SseService sseService,
@@ -142,6 +147,7 @@ public class JChatMind {
 
         this.availableTools = availableTools;
         this.availableKbs = availableKbs;
+        this.availableSkills = availableSkills == null ? List.of() : availableSkills;
 
         this.chatSessionId = chatSessionId;
         this.turnId = turnId;
@@ -298,6 +304,55 @@ public class JChatMind {
         }
     }
 
+    private String formatSkillsForPrompt() {
+        if (availableSkills == null || availableSkills.isEmpty()) {
+            return "[]";
+        }
+        return availableSkills.stream()
+                .map(skill -> {
+                    SkillMetadata metadata = parseSkillMetadata(skill);
+                    return """
+                            {id=%s, name=%s, knowledgeBaseId=%s,
+                             description=%s,
+                             whenToUse=%s,
+                             howToUse=%s,
+                             constraints=%s,
+                             outputFormat=%s}
+                            """.formatted(
+                            skill.getId(),
+                            skill.getName(),
+                            skill.getKbId(),
+                            or(metadata.getDescription(), skill.getDescription()),
+                            metadata.getWhenToUse(),
+                            metadata.getHowToUse(),
+                            metadata.getConstraints(),
+                            metadata.getOutputFormat()
+                    );
+                })
+                .collect(Collectors.joining("\n"));
+    }
+
+    private SkillMetadata parseSkillMetadata(Skill skill) {
+        try {
+            if (StringUtils.hasText(skill.getMetadata())) {
+                return objectMapper.readValue(skill.getMetadata(), SkillMetadata.class);
+            }
+        } catch (Exception e) {
+            log.debug("Failed to parse skill metadata: skillId={}", skill.getId(), e);
+        }
+        return SkillMetadata.builder()
+                .description(skill.getDescription())
+                .whenToUse(skill.getDescription())
+                .howToUse("")
+                .constraints("")
+                .outputFormat("")
+                .build();
+    }
+
+    private String or(String value, String fallback) {
+        return StringUtils.hasText(value) ? value : fallback;
+    }
+
     // thinkPrompt 应该放到 system 中还是
     private boolean think() {
         this.agentState = AgentState.THINKING;
@@ -321,7 +376,11 @@ public class JChatMind {
                 【最终回答规则】
                 - 工具执行完成后，必须直接输出面向用户的自然语言最终回答。
                 - 不要调用 directAnswer 或 terminate；没有下一步工具时直接输出回答文本。
-                """.formatted(this.availableKbs);
+                """.formatted(this.availableKbs + "\nEnabled skills: " + formatSkillsForPrompt()
+                        + "\nOnly the skills selected by the configured skill router for this user request are listed above. "
+                        + "Their knowledge bases are merged into the available knowledge bases. "
+                        + "Follow the selected skill's howToUse, constraints, and outputFormat when relevant. "
+                        + "Skills only provide prompt guidance and knowledge sources; they do not add extra executable actions.");
 
         // 将 thinkPrompt 通过 .user(thinkPrompt) 的方式构造进入 chatClient 中
         // 既能让每次 messageList 的最后一条是 本条提示词，
