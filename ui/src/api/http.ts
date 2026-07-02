@@ -13,7 +13,8 @@ export interface RequestOptions extends RequestInit {
 }
 
 // API 基础路径（可以根据环境变量配置）
-export const BASE_URL = "http://localhost:8080/api";
+export const BASE_URL = import.meta.env.VITE_API_BASE_URL || "/api";
+export const SSE_BASE_URL = import.meta.env.VITE_SSE_BASE_URL || "/sse";
 const TOKEN_KEY = "jchatmind_token";
 
 export function getAuthToken(): string | null {

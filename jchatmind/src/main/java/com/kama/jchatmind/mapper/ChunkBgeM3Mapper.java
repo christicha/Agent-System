@@ -35,4 +35,10 @@ public interface ChunkBgeM3Mapper {
             @Param("query") String query,
             @Param("limit") int limit
     );
+
+    List<ChunkBgeM3> filenameSearch(
+            @Param("kbId") String kbId,
+            @Param("query") String query,
+            @Param("limit") int limit
+    );
 }

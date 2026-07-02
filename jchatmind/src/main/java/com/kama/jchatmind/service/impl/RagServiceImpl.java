@@ -52,19 +52,21 @@ public class RagServiceImpl implements RagService {
         String queryEmbedding = toPgVector(doEmbed(title));
         List<ChunkBgeM3> vectorChunks = chunkBgeM3Mapper.vectorSearch(kbId, queryEmbedding, RECALL_LIMIT);
         List<ChunkBgeM3> bm25Chunks = chunkBgeM3Mapper.bm25Search(kbId, title, RECALL_LIMIT);
+        List<ChunkBgeM3> filenameChunks = chunkBgeM3Mapper.filenameSearch(kbId, title, RECALL_LIMIT);
 
-        List<ChunkBgeM3> rrfChunks = rrf(vectorChunks, bm25Chunks);
+        List<ChunkBgeM3> rrfChunks = rrf(vectorChunks, bm25Chunks, filenameChunks);
         return bgeRerankerService.rerank(title, rrfChunks, FINAL_RESULT_LIMIT).stream()
                 .map(ChunkBgeM3::getContent)
                 .toList();
     }
 
-    private List<ChunkBgeM3> rrf(List<ChunkBgeM3> vectorChunks, List<ChunkBgeM3> bm25Chunks) {
+    private List<ChunkBgeM3> rrf(List<ChunkBgeM3>... rankedLists) {
         Map<String, ChunkBgeM3> chunksById = new LinkedHashMap<>();
         Map<String, Double> scores = new HashMap<>();
 
-        addRrfScores(vectorChunks, chunksById, scores);
-        addRrfScores(bm25Chunks, chunksById, scores);
+        for (List<ChunkBgeM3> rankedChunks : rankedLists) {
+            addRrfScores(rankedChunks, chunksById, scores);
+        }
 
         List<ChunkBgeM3> result = new ArrayList<>(chunksById.values());
         result.sort((left, right) -> Double.compare(

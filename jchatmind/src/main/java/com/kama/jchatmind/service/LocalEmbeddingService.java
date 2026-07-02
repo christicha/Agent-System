@@ -1,6 +1,7 @@
 package com.kama.jchatmind.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PostConstruct;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 import lombok.RequiredArgsConstructor;
@@ -11,6 +12,8 @@ import org.springframework.core.io.ResourceLoader;
 import org.springframework.stereotype.Service;
 import org.springframework.util.Assert;
 import org.springframework.util.FileCopyUtils;
+import org.springframework.util.StringUtils;
+import org.springframework.web.client.RestClient;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -19,7 +22,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
@@ -35,14 +40,32 @@ public class LocalEmbeddingService {
     @Value("${rag.embedding.python-command:python}")
     private String pythonCommand;
 
+    @Value("${rag.embedding.provider:local}")
+    private String provider;
+
+    @Value("${rag.embedding.api-url:}")
+    private String apiUrl;
+
+    @Value("${rag.embedding.api-key:}")
+    private String apiKey;
+
     @Value("${rag.embedding.model-name:BAAI/bge-large-zh-v1.5}")
     private String modelName;
 
     @Value("${rag.embedding.timeout-seconds:120}")
     private long timeoutSeconds;
 
+    @Value("${rag.embedding.remote-batch-size:10}")
+    private int remoteBatchSize;
+
     @Value("${rag.embedding.offline:true}")
     private boolean offline;
+
+    @PostConstruct
+    public void logEmbeddingProvider() {
+        log.info("RAG embedding provider initialized: provider={}, model={}, remoteBatchSize={}",
+                provider, modelName, remoteBatchSize);
+    }
 
     public float[] embed(String text) {
         Assert.hasText(text, "Embedding text cannot be empty");
@@ -53,6 +76,9 @@ public class LocalEmbeddingService {
         Assert.notEmpty(texts, "Embedding texts cannot be empty");
         for (String text : texts) {
             Assert.hasText(text, "Embedding text cannot be empty");
+        }
+        if ("remote".equalsIgnoreCase(provider)) {
+            return embedAllRemote(texts);
         }
 
         Path inputFile = null;
@@ -124,6 +150,81 @@ public class LocalEmbeddingService {
         }
     }
 
+    private List<float[]> embedAllRemote(List<String> texts) {
+        if (!StringUtils.hasText(apiUrl)) {
+            throw new IllegalStateException("Remote embedding api-url cannot be empty");
+        }
+        int batchSize = Math.max(1, Math.min(remoteBatchSize, 10));
+        List<float[]> embeddings = new ArrayList<>(texts.size());
+        for (int start = 0; start < texts.size(); start += batchSize) {
+            int end = Math.min(start + batchSize, texts.size());
+            List<String> batch = texts.subList(start, end);
+            log.info("Calling remote embedding API: start={}, end={}, batchSize={}", start, end, batch.size());
+            embeddings.addAll(embedRemoteBatch(batch));
+        }
+        if (embeddings.size() != texts.size()) {
+            throw new IllegalStateException(
+                    "Remote embedding total response size mismatch: texts=" + texts.size()
+                            + ", embeddings=" + embeddings.size()
+            );
+        }
+        return embeddings;
+    }
+
+    private List<float[]> embedRemoteBatch(List<String> texts) {
+        try {
+            RestClient.RequestBodySpec request = RestClient.create()
+                    .post()
+                    .uri(resolveApiUrl("/embeddings"))
+                    .body(Map.of(
+                            "model", modelName,
+                            "input", texts,
+                            "dimensions", 1024
+                    ));
+            if (StringUtils.hasText(apiKey)) {
+                request.header("Authorization", "Bearer " + apiKey);
+            }
+            EmbeddingResponse response = request.retrieve().body(EmbeddingResponse.class);
+            if (response == null) {
+                throw new IllegalStateException("Remote embedding response is empty");
+            }
+            List<float[]> embeddings = response.getEmbeddings();
+            if ((embeddings == null || embeddings.isEmpty()) && response.getData() != null) {
+                embeddings = response.getData().stream()
+                        .map(EmbeddingData::getEmbedding)
+                        .toList();
+            }
+            if ((embeddings == null || embeddings.isEmpty())
+                    && response.getEmbedding() != null
+                    && response.getEmbedding().length > 0) {
+                embeddings = List.of(response.getEmbedding());
+            }
+            if (embeddings == null || embeddings.size() != texts.size()) {
+                throw new IllegalStateException("Remote embedding response size mismatch");
+            }
+            for (float[] embedding : embeddings) {
+                if (embedding == null || embedding.length != 1024) {
+                    throw new IllegalStateException(
+                            "Remote embedding dimension must be 1024, actual="
+                                    + (embedding == null ? 0 : embedding.length)
+                    );
+                }
+            }
+            return embeddings;
+        } catch (Exception e) {
+            log.error("Remote embedding unavailable", e);
+            throw new IllegalStateException("Remote embedding unavailable: " + e.getMessage(), e);
+        }
+    }
+
+    private String resolveApiUrl(String endpoint) {
+        String normalized = apiUrl.endsWith("/") ? apiUrl.substring(0, apiUrl.length() - 1) : apiUrl;
+        if (normalized.endsWith(endpoint)) {
+            return normalized;
+        }
+        return normalized + endpoint;
+    }
+
     private void writeInput(Path inputFile, List<String> texts) throws IOException {
         EmbeddingRequest request = new EmbeddingRequest();
         request.setModel(modelName);
@@ -181,5 +282,12 @@ public class LocalEmbeddingService {
     private static class EmbeddingResponse {
         private float[] embedding;
         private List<float[]> embeddings;
+        private List<EmbeddingData> data;
+    }
+
+    @Data
+    @NoArgsConstructor
+    private static class EmbeddingData {
+        private float[] embedding;
     }
 }

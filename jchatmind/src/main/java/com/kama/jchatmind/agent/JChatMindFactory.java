@@ -17,6 +17,7 @@ import com.kama.jchatmind.model.dto.AgentDTO;
 import com.kama.jchatmind.model.dto.KnowledgeBaseDTO;
 import com.kama.jchatmind.model.entity.Agent;
 import com.kama.jchatmind.model.entity.KnowledgeBase;
+import com.kama.jchatmind.service.AgentRunControlService;
 import com.kama.jchatmind.service.ChatMessageFacadeService;
 import com.kama.jchatmind.service.RagService;
 import com.kama.jchatmind.service.SseService;
@@ -52,6 +53,7 @@ public class JChatMindFactory {
     private final ConversationContextBuilder conversationContextBuilder;
     private final SkillService skillService;
     private final SkillRouterService skillRouterService;
+    private final AgentRunControlService agentRunControlService;
 
     // 运行时 Agent 配置
     public JChatMindFactory(
@@ -67,7 +69,8 @@ public class JChatMindFactory {
             RagService ragService,
             ConversationContextBuilder conversationContextBuilder,
             SkillService skillService,
-            SkillRouterService skillRouterService
+            SkillRouterService skillRouterService,
+            AgentRunControlService agentRunControlService
     ) {
         this.chatClientRegistry = chatClientRegistry;
         this.sseService = sseService;
@@ -82,6 +85,7 @@ public class JChatMindFactory {
         this.conversationContextBuilder = conversationContextBuilder;
         this.skillService = skillService;
         this.skillRouterService = skillRouterService;
+        this.agentRunControlService = agentRunControlService;
     }
 
     private Agent loadAgent(String agentId) {
@@ -243,7 +247,8 @@ public class JChatMindFactory {
                 turnId,
                 sseService,
                 chatMessageFacadeService,
-                chatMessageConverter
+                chatMessageConverter,
+                agentRunControlService
         );
     }
 

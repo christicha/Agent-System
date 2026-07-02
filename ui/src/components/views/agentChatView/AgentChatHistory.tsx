@@ -18,6 +18,7 @@ interface AgentChatHistoryProps {
   hasMore?: boolean;
   loadingMore?: boolean;
   onLoadMore?: () => Promise<void>;
+  scrollToBottomSignal?: number;
 }
 
 // 工具调用展示组件（简化版，用于 assistant 消息内）
@@ -112,6 +113,7 @@ const AgentChatHistory: React.FC<AgentChatHistoryProps> = ({
   hasMore = false,
   loadingMore = false,
   onLoadMore,
+  scrollToBottomSignal = 0,
 }) => {
   // 滚动容器引用
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -212,6 +214,13 @@ const AgentChatHistory: React.FC<AgentChatHistoryProps> = ({
       scrollToBottom();
     }
   }, [displayAgentStatus, isNearBottom, scrollToBottom]);
+
+  useEffect(() => {
+    if (scrollToBottomSignal > 0) {
+      scrollToBottom();
+      setIsNearBottom(true);
+    }
+  }, [scrollToBottomSignal, scrollToBottom]);
 
   // 获取状态标签
   const getStatusLabel = () => {

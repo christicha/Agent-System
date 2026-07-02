@@ -133,4 +133,35 @@
         LIMIT #{limit}
         ]]>
     </select>
+
+    <select id="filenameSearch" resultMap="BaseResultMap">
+        <![CDATA[
+        SELECT c.id,
+               c.kb_id,
+               c.doc_id,
+               c.content,
+               c.metadata::text AS metadata,
+               c.embedding,
+               c.created_at,
+               c.updated_at
+        FROM chunk_bge_m3 c
+        JOIN document d ON d.id = c.doc_id
+        WHERE c.kb_id = CAST(#{kbId} AS uuid)
+          AND d.status = 'COMPLETED'
+          AND (
+              d.filename ILIKE '%' || #{query} || '%'
+              OR similarity(d.filename, #{query}) > 0.1
+              OR to_tsvector('simple', coalesce(d.filename, '')) @@ websearch_to_tsquery('simple', #{query})
+          )
+        ORDER BY
+          CASE WHEN d.filename ILIKE '%' || #{query} || '%' THEN 1 ELSE 0 END DESC,
+          similarity(d.filename, #{query}) DESC,
+          ts_rank_cd(
+              to_tsvector('simple', coalesce(d.filename, '')),
+              websearch_to_tsquery('simple', #{query})
+          ) DESC,
+          c.created_at ASC
+        LIMIT #{limit}
+        ]]>
+    </select>
 </mapper>

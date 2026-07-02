@@ -83,15 +83,21 @@ public class RedisStreamDocumentIndexQueueService implements DocumentIndexQueueS
             redisTemplate.opsForStream().createGroup(streamKey, ReadOffset.latest(), consumerGroup);
             log.info("Created Redis Stream consumer group: stream={}, group={}", streamKey, consumerGroup);
         } catch (RedisSystemException e) {
-            if (e.getMessage() != null && e.getMessage().contains("BUSYGROUP")) {
+            if (containsMessage(e, "BUSYGROUP")) {
+                log.info("Redis Stream consumer group already exists: stream={}, group={}", streamKey, consumerGroup);
                 return;
             }
             if (isUnsupportedStreamCommand(e)) {
                 streamAvailable = false;
+                log.warn("Disable document index worker because Redis Stream commands are not supported. "
+                        + "Please use Redis 5.0+ and enable XADD/XGROUP/XREADGROUP.", e);
+                return;
             }
-            log.warn("Failed to initialize document index Redis Stream group: {}", e.getMessage());
+            log.warn("Failed to initialize document index Redis Stream group: stream={}, group={}, reason={}",
+                    streamKey, consumerGroup, rootMessage(e), e);
         } catch (Exception e) {
-            log.warn("Failed to initialize document index Redis Stream group: {}", e.getMessage());
+            log.warn("Failed to initialize document index Redis Stream group: stream={}, group={}, reason={}",
+                    streamKey, consumerGroup, rootMessage(e), e);
         }
     }
 
@@ -128,7 +134,7 @@ public class RedisStreamDocumentIndexQueueService implements DocumentIndexQueueS
                         + "Please use Redis 5.0+ and enable XREADGROUP.");
                 return;
             }
-            log.warn("Document index worker skipped this round because Redis is unavailable: {}", e.getMessage());
+            log.warn("Document index worker skipped this round because Redis is unavailable: {}", rootMessage(e));
         } catch (Exception e) {
             log.warn("Document index worker skipped this round: {}", e.getMessage(), e);
         }
@@ -238,14 +244,41 @@ public class RedisStreamDocumentIndexQueueService implements DocumentIndexQueueS
     }
 
     private boolean isUnsupportedStreamCommand(Exception e) {
-        String message = e.getMessage();
-        Throwable cause = e.getCause();
-        while (cause != null && (message == null || !message.contains("unknown command"))) {
-            message = cause.getMessage();
-            cause = cause.getCause();
+        Throwable current = e;
+        while (current != null) {
+            String message = current.getMessage();
+            if (message != null) {
+                String lower = message.toLowerCase();
+                if (lower.contains("unknown command")
+                        && (lower.contains("xreadgroup") || lower.contains("xadd") || lower.contains("xgroup"))) {
+                    return true;
+                }
+            }
+            current = current.getCause();
         }
-        return message != null
-                && message.contains("unknown command")
-                && (message.contains("XREADGROUP") || message.contains("XADD") || message.contains("XGROUP"));
+        return false;
+    }
+
+    private boolean containsMessage(Throwable throwable, String keyword) {
+        Throwable current = throwable;
+        while (current != null) {
+            String message = current.getMessage();
+            if (message != null && message.contains(keyword)) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    private String rootMessage(Throwable throwable) {
+        Throwable current = throwable;
+        Throwable root = throwable;
+        while (current != null) {
+            root = current;
+            current = current.getCause();
+        }
+        String message = root == null ? null : root.getMessage();
+        return StringUtils.hasText(message) ? message : throwable.getClass().getSimpleName();
     }
 }

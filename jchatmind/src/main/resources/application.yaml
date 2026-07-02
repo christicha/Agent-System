@@ -10,7 +10,7 @@ spring:
       max-file-size: 50MB
       max-request-size: 60MB
   datasource:
-    url: jdbc:postgresql://192.168.189.198:5432/jchatmind
+    url: jdbc:postgresql://192.168.189.199:5432/jchatmind
     username: user
     password: 123456
     driver-class-name: org.postgresql.Driver

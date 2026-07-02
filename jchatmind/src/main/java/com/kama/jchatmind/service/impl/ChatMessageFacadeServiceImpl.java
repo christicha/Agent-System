@@ -16,6 +16,7 @@ import com.kama.jchatmind.model.request.UpdateChatMessageRequest;
 import com.kama.jchatmind.model.response.CreateChatMessageResponse;
 import com.kama.jchatmind.model.response.GetChatMessagesResponse;
 import com.kama.jchatmind.model.vo.ChatMessageVO;
+import com.kama.jchatmind.service.AgentRunControlService;
 import com.kama.jchatmind.service.ChatMessageFacadeService;
 import lombok.AllArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
@@ -39,6 +40,7 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
     private final ApplicationEventPublisher publisher;
     private final CurrentUser currentUser;
     private final ConversationContextCache conversationContextCache;
+    private final AgentRunControlService agentRunControlService;
 
     @Override
     public GetChatMessagesResponse getChatMessagesBySessionId(
@@ -110,6 +112,7 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
         userMessage.setTurnId(turnId);
         userMessage.setMessageType(ChatMessageDTO.MessageType.USER_INPUT);
         userMessage.setIncludeInContext(true);
+        agentRunControlService.clearCancel(request.getSessionId());
         ChatMessage chatMessage = doCreateChatMessage(userMessage);
         // 发布聊天通知事件
         publisher.publishEvent(new ChatEvent(

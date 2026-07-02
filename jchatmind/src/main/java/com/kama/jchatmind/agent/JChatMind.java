@@ -16,6 +16,7 @@ import com.kama.jchatmind.model.dto.ChatMessageDTO;
 import com.kama.jchatmind.model.dto.KnowledgeBaseDTO;
 import com.kama.jchatmind.model.response.CreateChatMessageResponse;
 import com.kama.jchatmind.model.vo.ChatMessageVO;
+import com.kama.jchatmind.service.AgentRunControlService;
 import com.kama.jchatmind.service.ChatMessageFacadeService;
 import com.kama.jchatmind.service.SseService;
 import lombok.extern.slf4j.Slf4j;
@@ -102,6 +103,8 @@ public class JChatMind {
 
     private ChatMessageFacadeService chatMessageFacadeService;
 
+    private AgentRunControlService agentRunControlService;
+
     private final AgentOutputClassifier agentOutputClassifier = new AgentOutputClassifier();
 
     // 最后一次的 ChatResponse
@@ -133,7 +136,8 @@ public class JChatMind {
                       String turnId,
                       SseService sseService,
                       ChatMessageFacadeService chatMessageFacadeService,
-                      ChatMessageConverter chatMessageConverter
+                      ChatMessageConverter chatMessageConverter,
+                      AgentRunControlService agentRunControlService
     ) {
         this.agentId = agentId;
         this.name = name;
@@ -152,6 +156,7 @@ public class JChatMind {
 
         this.chatMessageFacadeService = chatMessageFacadeService;
         this.chatMessageConverter = chatMessageConverter;
+        this.agentRunControlService = agentRunControlService;
 
         this.agentState = AgentState.IDLE;
 
@@ -349,6 +354,10 @@ public class JChatMind {
 
     // thinkPrompt 应该放到 system 中还是
     private boolean think() {
+        if (isCancellationRequested()) {
+            agentState = AgentState.FINISHED;
+            return false;
+        }
         this.agentState = AgentState.THINKING;
         sendAgentStatus(SseMessage.Type.AI_THINKING, "正在分析上下文并选择下一步动作", false);
 
@@ -392,6 +401,11 @@ public class JChatMind {
                 .chatClientResponse()
                 .chatResponse();
 
+        if (isCancellationRequested()) {
+            agentState = AgentState.FINISHED;
+            return false;
+        }
+
         Assert.notNull(lastChatResponse, "Last chat client response cannot be null");
 
         AssistantMessage output = this.lastChatResponse
@@ -427,7 +441,7 @@ public class JChatMind {
     private void execute() {
         Assert.notNull(this.lastChatResponse, "Last chat client response cannot be null");
 
-        if (!this.lastChatResponse.hasToolCalls()) {
+        if (isCancellationRequested() || !this.lastChatResponse.hasToolCalls()) {
             return;
         }
         this.agentState = AgentState.EXECUTING;
@@ -439,6 +453,11 @@ public class JChatMind {
                 .build();
 
         ToolExecutionResult toolExecutionResult = toolCallingManager.executeToolCalls(prompt, this.lastChatResponse);
+
+        if (isCancellationRequested()) {
+            agentState = AgentState.FINISHED;
+            return;
+        }
 
         this.chatMemory.clear(this.chatSessionId);
         this.chatMemory.add(this.chatSessionId, toolExecutionResult.conversationHistory());
@@ -481,6 +500,10 @@ public class JChatMind {
 
     // 单个步骤模板
     private void step() {
+        if (isCancellationRequested()) {
+            agentState = AgentState.FINISHED;
+            return;
+        }
         if (think()) {
             execute();
         } else if (agentState == AgentState.ERROR) {
@@ -503,9 +526,21 @@ public class JChatMind {
             sendAgentStatus(SseMessage.Type.AI_PLANNING, "正在规划任务执行步骤", false);
 
             for (int i = 0; i < MAX_STEPS && agentState != AgentState.FINISHED && agentState != AgentState.ERROR; i++) {
+                if (isCancellationRequested()) {
+                    agentState = AgentState.FINISHED;
+                    sendAgentStatus(SseMessage.Type.AI_DONE, "回答已中断", true);
+                    log.info("Agent run cancelled: sessionId={}, turnId={}", chatSessionId, turnId);
+                    return;
+                }
                 // 当前步骤，用于实现 Agent Loop
                 int currentStep = i + 1;
                 step();
+                if (isCancellationRequested()) {
+                    agentState = AgentState.FINISHED;
+                    sendAgentStatus(SseMessage.Type.AI_DONE, "回答已中断", true);
+                    log.info("Agent run cancelled: sessionId={}, turnId={}", chatSessionId, turnId);
+                    return;
+                }
                 if (currentStep >= MAX_STEPS && agentState != AgentState.ERROR) {
                     agentState = AgentState.FINISHED;
                     sendAgentStatus(SseMessage.Type.AI_DONE, "已达到最大执行步数，任务结束", true);
@@ -522,6 +557,10 @@ public class JChatMind {
             log.error("Error running agent", e);
             throw new RuntimeException("Error running agent", e);
         }
+    }
+
+    private boolean isCancellationRequested() {
+        return agentRunControlService != null && agentRunControlService.isCancelRequested(chatSessionId);
     }
 
     private ToolRetryDecision evaluateToolRetryDecision(ToolResponseMessage toolResponseMessage) {

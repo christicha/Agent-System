@@ -258,6 +258,10 @@ export async function deleteChatSession(chatSessionId: string): Promise<void> {
   return del<void>(`/chat-sessions/${chatSessionId}`);
 }
 
+export async function cancelChatSession(chatSessionId: string): Promise<void> {
+  return post<void>(`/chat-sessions/${chatSessionId}/cancel`);
+}
+
 /**
  * 聊天消息相关类型和接口
  */

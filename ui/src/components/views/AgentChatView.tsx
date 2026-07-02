@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { message as antdMessage } from "antd";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
+  cancelChatSession,
   createChatMessage,
   getChatMessagesBySessionId,
   getChatSession,
 } from "../../api/api.ts";
+import { SSE_BASE_URL } from "../../api/http.ts";
 import { useAgents } from "../../hooks/useAgents.ts";
 import type { ChatMessageVO, SseMessage, SseMessageType } from "../../types";
 import AgentChatHistory from "./agentChatView/AgentChatHistory.tsx";
@@ -26,6 +28,7 @@ const AgentChatView: React.FC = () => {
   const { agents } = useAgents();
 
   const [loading, setLoading] = useState(false);
+  const [generating, setGenerating] = useState(false);
   const [messages, setMessages] = useState<ChatMessageVO[]>([]);
   const [agentId, setAgentId] = useState("");
   const [displayAgentStatus, setDisplayAgentStatus] = useState(false);
@@ -34,6 +37,7 @@ const AgentChatView: React.FC = () => {
   const [nextCursor, setNextCursor] = useState<string | undefined>();
   const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
+  const [scrollToBottomSignal, setScrollToBottomSignal] = useState(0);
   const sentInitialMessageRef = useRef<string | null>(null);
 
   const addMessage = useCallback((message: ChatMessageVO) => {
@@ -101,10 +105,14 @@ const AgentChatView: React.FC = () => {
       setAgentId("");
       setNextCursor(undefined);
       setHasMoreMessages(false);
+      setGenerating(false);
       return;
     }
 
     const sessionId = chatSessionId;
+    setMessages([]);
+    setNextCursor(undefined);
+    setHasMoreMessages(false);
 
     async function loadSession() {
       try {
@@ -116,6 +124,7 @@ const AgentChatView: React.FC = () => {
         setNextCursor(messageResp.nextCursor);
         setHasMoreMessages(messageResp.hasMore);
         setAgentId(sessionResp.chatSession.agentId);
+        setScrollToBottomSignal((current) => current + 1);
       } catch (error) {
         console.error("Failed to load chat session:", error);
         antdMessage.error("Failed to load chat session");
@@ -146,6 +155,7 @@ const AgentChatView: React.FC = () => {
           role: "user",
           content,
         });
+        setGenerating(true);
         await refreshLatestMessages();
       } catch (error) {
         console.error("Failed to send message:", error);
@@ -156,6 +166,21 @@ const AgentChatView: React.FC = () => {
     },
     [agentId, chatSessionId, refreshLatestMessages],
   );
+
+  const cancelCurrentAnswer = useCallback(async () => {
+    if (!chatSessionId || !generating) {
+      return;
+    }
+    try {
+      await cancelChatSession(chatSessionId);
+      setDisplayAgentStatus(true);
+      setAgentStatusText("正在中断回答...");
+      setAgentStatusType("AI_DONE");
+    } catch (error) {
+      console.error("Failed to cancel answer:", error);
+      antdMessage.error("中断失败，请稍后重试");
+    }
+  }, [chatSessionId, generating]);
 
   useEffect(() => {
     if (!chatSessionId || !initState.init || !initState.initMessage) {
@@ -181,7 +206,7 @@ const AgentChatView: React.FC = () => {
       return;
     }
 
-    const es = new EventSource(`http://localhost:8080/sse/connect/${chatSessionId}`);
+    const es = new EventSource(`${SSE_BASE_URL}/connect/${chatSessionId}`);
 
     es.addEventListener("message", (event) => {
       try {
@@ -191,22 +216,27 @@ const AgentChatView: React.FC = () => {
             addMessage(message.payload.message);
           }
         } else if (message.type === "AI_PLANNING") {
+          setGenerating(true);
           setDisplayAgentStatus(true);
           setAgentStatusText(message.payload.statusText ?? "正在规划任务");
           setAgentStatusType("AI_PLANNING");
         } else if (message.type === "AI_THINKING") {
+          setGenerating(true);
           setDisplayAgentStatus(true);
           setAgentStatusText(message.payload.statusText ?? "正在思考下一步");
           setAgentStatusType("AI_THINKING");
         } else if (message.type === "AI_EXECUTING") {
+          setGenerating(true);
           setDisplayAgentStatus(true);
           setAgentStatusText(message.payload.statusText ?? "正在执行工具调用");
           setAgentStatusType("AI_EXECUTING");
         } else if (message.type === "AI_ERROR") {
+          setGenerating(false);
           setDisplayAgentStatus(true);
           setAgentStatusText(message.payload.statusText ?? "Agent 执行失败");
           setAgentStatusType("AI_ERROR");
         } else if (message.type === "AI_DONE") {
+          setGenerating(false);
           setDisplayAgentStatus(false);
           setAgentStatusText("");
           setAgentStatusType(undefined);
@@ -243,9 +273,14 @@ const AgentChatView: React.FC = () => {
         hasMore={hasMoreMessages}
         loadingMore={loadingMoreMessages}
         onLoadMore={loadOlderMessages}
+        scrollToBottomSignal={scrollToBottomSignal}
       />
       <div className="border-t border-gray-200 p-4 bg-white">
-        <AgentChatInput onSend={(message) => sendMessage(message)} loading={loading} />
+        <AgentChatInput
+          onSend={(message) => sendMessage(message)}
+          onCancel={cancelCurrentAnswer}
+          loading={loading || generating}
+        />
       </div>
     </div>
   );
