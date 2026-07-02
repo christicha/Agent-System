@@ -34,6 +34,13 @@ build/
 
 src/main/resources/application-dev.yaml
 
+### YAML configs ###
+*.yml
+*.yaml
+
+!.github/**/*.yml
+!.github/**/*.yaml
+
 ### Python ###
 __pycache__/
 *.py[cod]
