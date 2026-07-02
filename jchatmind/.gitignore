@@ -37,6 +37,7 @@ src/main/resources/application-dev.yaml
 ### YAML configs ###
 *.yml
 *.yaml
+../data/
 
 !.github/**/*.yml
 !.github/**/*.yaml

@@ -1,0 +1,6 @@
+*.yml
+*.yaml
+data/
+
+!.github/**/*.yml
+!.github/**/*.yaml
