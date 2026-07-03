@@ -11,8 +11,12 @@ import com.kama.jchatmind.auth.CurrentUser;
 import com.kama.jchatmind.exception.BizException;
 import com.kama.jchatmind.mapper.DocumentMapper;
 import com.kama.jchatmind.mapper.KnowledgeBaseMapper;
+import com.kama.jchatmind.mapper.SkillAssetMapper;
+import com.kama.jchatmind.mapper.SkillScriptMapper;
 import com.kama.jchatmind.model.entity.Document;
 import com.kama.jchatmind.model.entity.KnowledgeBase;
+import com.kama.jchatmind.model.entity.SkillAsset;
+import com.kama.jchatmind.model.entity.SkillScript;
 import com.kama.jchatmind.model.vo.SkillVO;
 import com.kama.jchatmind.service.DocumentIndexQueueService;
 import com.kama.jchatmind.service.DocumentStorageService;
@@ -26,9 +30,11 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URLConnection;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -61,8 +67,12 @@ public class SkillServiceImpl implements SkillService {
     private static final String UPLOAD_STATUS_RECEIVED = "RECEIVED";
     private static final String DOCUMENT_STATUS_COMPLETED = "COMPLETED";
     private static final String DOCUMENT_STATUS_FAILED = "FAILED";
+    private static final int ASSET_PREVIEW_LIMIT = 2000;
+    private static final int MAX_TOOL_NAME_LENGTH = 64;
 
     private final SkillMapper skillMapper;
+    private final SkillScriptMapper skillScriptMapper;
+    private final SkillAssetMapper skillAssetMapper;
     private final KnowledgeBaseMapper knowledgeBaseMapper;
     private final DocumentMapper documentMapper;
     private final DocumentStorageService documentStorageService;
@@ -130,6 +140,8 @@ public class SkillServiceImpl implements SkillService {
                 throw new BizException("Failed to create skill");
             }
 
+            registerSkillScripts(skillRoot, skillId, userId);
+            registerSkillAssets(skillRoot, skillId, userId);
             indexSkillDocuments(skillRoot, skillMd, kbId, skillId, userId);
             return CreateSkillResponse.builder().skillId(skillId).build();
         } catch (BizException e) {
@@ -151,6 +163,8 @@ public class SkillServiceImpl implements SkillService {
         if (deleted <= 0) {
             throw new BizException("Failed to delete skill");
         }
+        skillScriptMapper.deleteBySkillIdAndUserId(skillId, userId);
+        skillAssetMapper.deleteBySkillIdAndUserId(skillId, userId);
         knowledgeBaseMapper.deleteByIdAndUserId(skill.getKbId(), userId);
         deleteDirectoryQuietly(Path.of(skill.getRootPath()));
     }
@@ -251,6 +265,184 @@ public class SkillServiceImpl implements SkillService {
         return "references".equals(dirName) || "knowledge".equals(dirName);
     }
 
+    private void registerSkillScripts(Path skillRoot, String skillId, String userId) throws Exception {
+        List<Path> scripts = collectFilesInNamedDirectories(skillRoot, List.of("script", "scripts"))
+                .stream()
+                .filter(this::isSupportedScript)
+                .toList();
+        int index = 0;
+        for (Path script : scripts) {
+            String scriptId = UUID.randomUUID().toString();
+            String filename = script.getFileName().toString();
+            String runtime = runtimeOf(filename);
+            String toolName = buildToolName(skillId, filename, index++);
+            LocalDateTime now = LocalDateTime.now();
+            Map<String, Object> metadata = new LinkedHashMap<>();
+            metadata.put("relativePath", skillRoot.relativize(script).toString().replace("\\", "/"));
+            metadata.put("sourceType", "SKILL_SCRIPT");
+            SkillScript skillScript = SkillScript.builder()
+                    .id(scriptId)
+                    .skillId(skillId)
+                    .userId(userId)
+                    .toolName(toolName)
+                    .name(stripExtension(filename))
+                    .description(extractScriptDescription(script))
+                    .scriptPath(script.toAbsolutePath().normalize().toString())
+                    .runtime(runtime)
+                    .metadata(objectMapper.writeValueAsString(metadata))
+                    .createdAt(now)
+                    .updatedAt(now)
+                    .build();
+            skillScriptMapper.insert(skillScript);
+            log.info("Skill script registered: skillId={}, toolName={}, path={}", skillId, toolName, script);
+        }
+    }
+
+    private void registerSkillAssets(Path skillRoot, String skillId, String userId) throws Exception {
+        List<Path> assets = collectFilesInNamedDirectories(skillRoot, List.of("asset", "assets"));
+        for (Path asset : assets) {
+            String assetId = UUID.randomUUID().toString();
+            String filename = asset.getFileName().toString();
+            LocalDateTime now = LocalDateTime.now();
+            String relativePath = skillRoot.relativize(asset).toString().replace("\\", "/");
+            Map<String, Object> metadata = new LinkedHashMap<>();
+            metadata.put("sourceType", "SKILL_ASSET");
+            metadata.put("relativePath", relativePath);
+            SkillAsset skillAsset = SkillAsset.builder()
+                    .id(assetId)
+                    .skillId(skillId)
+                    .userId(userId)
+                    .filename(filename)
+                    .relativePath(relativePath)
+                    .filePath(asset.toAbsolutePath().normalize().toString())
+                    .contentType(resolveContentType(asset))
+                    .size(Files.size(asset))
+                    .contentPreview(readAssetPreview(asset))
+                    .metadata(objectMapper.writeValueAsString(metadata))
+                    .createdAt(now)
+                    .updatedAt(now)
+                    .build();
+            skillAssetMapper.insert(skillAsset);
+            log.info("Skill asset registered: skillId={}, assetId={}, path={}", skillId, assetId, asset);
+        }
+    }
+
+    private List<Path> collectFilesInNamedDirectories(Path skillRoot, List<String> directoryNames) throws IOException {
+        try (var stream = Files.walk(skillRoot)) {
+            List<Path> dirs = stream
+                    .filter(Files::isDirectory)
+                    .filter(path -> {
+                        String name = path.getFileName() == null ? "" : path.getFileName().toString().toLowerCase();
+                        return directoryNames.contains(name);
+                    })
+                    .toList();
+            List<Path> files = new ArrayList<>();
+            for (Path dir : dirs) {
+                try (var fileStream = Files.walk(dir)) {
+                    fileStream.filter(Files::isRegularFile)
+                            .filter(path -> !isInsideRunsDirectory(skillRoot, path))
+                            .forEach(files::add);
+                }
+            }
+            return files.stream().distinct().toList();
+        }
+    }
+
+    private boolean isInsideRunsDirectory(Path skillRoot, Path path) {
+        Path runs = skillRoot.resolve("runs").toAbsolutePath().normalize();
+        return path.toAbsolutePath().normalize().startsWith(runs);
+    }
+
+    private boolean isSupportedScript(Path path) {
+        String filename = path.getFileName().toString().toLowerCase();
+        return filename.endsWith(".py")
+                || filename.endsWith(".js")
+                || filename.endsWith(".mjs")
+                || filename.endsWith(".sh")
+                || filename.endsWith(".ps1")
+                || filename.endsWith(".bat")
+                || filename.endsWith(".cmd");
+    }
+
+    private String runtimeOf(String filename) {
+        String lower = filename.toLowerCase();
+        if (lower.endsWith(".py")) return "python";
+        if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "node";
+        if (lower.endsWith(".sh")) return "bash";
+        if (lower.endsWith(".ps1")) return "powershell";
+        if (lower.endsWith(".bat") || lower.endsWith(".cmd")) return "cmd";
+        return "unknown";
+    }
+
+    private String buildToolName(String skillId, String filename, int index) {
+        String base = stripExtension(filename)
+                .replaceAll("[^a-zA-Z0-9_]+", "_")
+                .replaceAll("_+", "_")
+                .replaceAll("^_|_$", "")
+                .toLowerCase();
+        if (!base.matches("[a-zA-Z].*")) {
+            base = "script_" + base;
+        }
+        String prefix = skillId.replace("-", "").substring(0, 8);
+        String toolName = "skill_" + prefix + "_" + base + "_" + index;
+        if (toolName.length() <= MAX_TOOL_NAME_LENGTH) {
+            return toolName;
+        }
+        String suffix = "_" + index;
+        return toolName.substring(0, MAX_TOOL_NAME_LENGTH - suffix.length()).replaceAll("_+$", "") + suffix;
+    }
+
+    private String extractScriptDescription(Path script) {
+        try {
+            List<String> lines = Files.readAllLines(script, StandardCharsets.UTF_8);
+            for (String line : lines.stream().limit(12).toList()) {
+                String trimmed = line.trim();
+                if (trimmed.startsWith("#") || trimmed.startsWith("//") || trimmed.startsWith("REM")) {
+                    String description = trimmed.replaceFirst("^(#|//|REM)\\s*", "").trim();
+                    if (!description.isBlank()) {
+                        return description;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "Execute skill script " + script.getFileName();
+    }
+
+    private String resolveContentType(Path path) {
+        try {
+            String detected = Files.probeContentType(path);
+            if (detected != null) {
+                return detected;
+            }
+        } catch (IOException ignored) {
+        }
+        String guessed = URLConnection.guessContentTypeFromName(path.getFileName().toString());
+        return guessed == null ? "application/octet-stream" : guessed;
+    }
+
+    private String readAssetPreview(Path path) {
+        String contentType = resolveContentType(path);
+        if (!contentType.startsWith("text/")
+                && !path.getFileName().toString().toLowerCase().matches(".*\\.(json|md|csv|txt|xml|html|css|js)$")) {
+            return "";
+        }
+        try {
+            byte[] bytes = Files.readAllBytes(path);
+            String content = new String(bytes, StandardCharsets.UTF_8);
+            return content.length() <= ASSET_PREVIEW_LIMIT
+                    ? content
+                    : content.substring(0, ASSET_PREVIEW_LIMIT);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private String stripExtension(String filename) {
+        int dot = filename.lastIndexOf('.');
+        return dot > 0 ? filename.substring(0, dot) : filename;
+    }
+
     private void collectKnowledgeDocuments(Path knowledgeDir, List<Path> docs) throws IOException {
         try (var stream = Files.walk(knowledgeDir)) {
             stream.filter(Files::isRegularFile)
@@ -320,6 +512,8 @@ public class SkillServiceImpl implements SkillService {
         }
         String indexStatus = resolveIndexStatus(total, completed, failed, indexing);
         int progress = total == 0 ? 0 : Math.round((completed * 100.0f) / total);
+        int scriptCount = skillScriptMapper.selectBySkillIdAndUserId(skill.getId(), skill.getUserId()).size();
+        int assetCount = skillAssetMapper.selectBySkillIdAndUserId(skill.getId(), skill.getUserId()).size();
         return SkillVO.builder()
                 .id(skill.getId())
                 .name(skill.getName())
@@ -336,6 +530,8 @@ public class SkillServiceImpl implements SkillService {
                 .failedDocuments(failed)
                 .indexingDocuments(indexing)
                 .indexProgress(progress)
+                .scriptCount(scriptCount)
+                .assetCount(assetCount)
                 .build();
     }
 

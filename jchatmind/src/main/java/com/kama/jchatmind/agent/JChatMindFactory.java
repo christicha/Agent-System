@@ -5,6 +5,7 @@ import com.kama.jchatmind.agent.context.ConversationContextBuilder;
 import com.kama.jchatmind.model.entity.Skill;
 import com.kama.jchatmind.service.SkillService;
 import com.kama.jchatmind.service.SkillRouterService;
+import com.kama.jchatmind.service.SkillScriptRuntimeService;
 import com.kama.jchatmind.agent.tools.ScopedKnowledgeTool;
 import com.kama.jchatmind.agent.tools.Tool;
 import com.kama.jchatmind.config.ChatClientRegistry;
@@ -53,6 +54,7 @@ public class JChatMindFactory {
     private final ConversationContextBuilder conversationContextBuilder;
     private final SkillService skillService;
     private final SkillRouterService skillRouterService;
+    private final SkillScriptRuntimeService skillScriptRuntimeService;
     private final AgentRunControlService agentRunControlService;
 
     // 运行时 Agent 配置
@@ -70,6 +72,7 @@ public class JChatMindFactory {
             ConversationContextBuilder conversationContextBuilder,
             SkillService skillService,
             SkillRouterService skillRouterService,
+            SkillScriptRuntimeService skillScriptRuntimeService,
             AgentRunControlService agentRunControlService
     ) {
         this.chatClientRegistry = chatClientRegistry;
@@ -85,6 +88,7 @@ public class JChatMindFactory {
         this.conversationContextBuilder = conversationContextBuilder;
         this.skillService = skillService;
         this.skillRouterService = skillRouterService;
+        this.skillScriptRuntimeService = skillScriptRuntimeService;
         this.agentRunControlService = agentRunControlService;
     }
 
@@ -223,6 +227,7 @@ public class JChatMindFactory {
             List<Message> memory,
             List<KnowledgeBaseDTO> knowledgeBases,
             List<Skill> skills,
+            String skillRuntimePrompt,
             List<ToolCallback> toolCallbacks,
             String chatSessionId,
             String turnId
@@ -243,6 +248,7 @@ public class JChatMindFactory {
                 toolCallbacks,
                 knowledgeBases,
                 skills,
+                skillRuntimePrompt,
                 chatSessionId,
                 turnId,
                 sseService,
@@ -279,6 +285,20 @@ public class JChatMindFactory {
         List<Tool> runtimeTools = resolveRuntimeTools(agentConfig, runtimeKbIds);
         // 将工具调用转换成 ToolCallback 的形式
         List<ToolCallback> toolCallbacks = buildToolCallbacks(runtimeTools);
+        List<ToolCallback> skillToolCallbacks = skillScriptRuntimeService.buildToolCallbacks(skills);
+        toolCallbacks.addAll(skillToolCallbacks);
+        String skillRuntimePrompt = skillScriptRuntimeService.describeSkillRuntime(
+                skillScriptRuntimeService.findScriptsForSkills(skills),
+                skillScriptRuntimeService.findAssetsForSkills(skills)
+        );
+        log.info("Agent skill runtime tools: agentId={}, sessionId={}, count={}",
+                agentId,
+                chatSessionId,
+                skillToolCallbacks.size());
+        log.info("Agent runtime tool callbacks: agentId={}, sessionId={}, tools={}",
+                agentId,
+                chatSessionId,
+                formatToolCallbackNames(toolCallbacks));
 
         return buildAgentRuntime(
                 agent,
@@ -286,6 +306,7 @@ public class JChatMindFactory {
                 memory,
                 knowledgeBases,
                 skills,
+                skillRuntimePrompt,
                 toolCallbacks,
                 chatSessionId,
                 turnId
@@ -298,6 +319,15 @@ public class JChatMindFactory {
         }
         return skills.stream()
                 .map(skill -> skill.getName() + "(" + skill.getId() + ")")
+                .collect(Collectors.joining(", ", "[", "]"));
+    }
+
+    private String formatToolCallbackNames(List<ToolCallback> callbacks) {
+        if (callbacks == null || callbacks.isEmpty()) {
+            return "[]";
+        }
+        return callbacks.stream()
+                .map(callback -> callback.getToolDefinition().name())
                 .collect(Collectors.joining(", ", "[", "]"));
     }
 }

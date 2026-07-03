@@ -10,7 +10,7 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 @AllArgsConstructor
 public class ToolResult<T> {
-    public static final int DEFAULT_MAX_RETRY_TIMES = 3;
+    public static final int DEFAULT_MAX_RETRY_TIMES = 10;
 
     private boolean success;
 

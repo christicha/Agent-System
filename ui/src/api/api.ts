@@ -480,6 +480,8 @@ export interface SkillVO {
   failedDocuments?: number;
   indexingDocuments?: number;
   indexProgress?: number;
+  scriptCount?: number;
+  assetCount?: number;
 }
 
 export interface GetSkillsResponse {

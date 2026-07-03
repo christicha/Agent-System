@@ -21,4 +21,6 @@ public class SkillVO {
     private Integer failedDocuments;
     private Integer indexingDocuments;
     private Integer indexProgress;
+    private Integer scriptCount;
+    private Integer assetCount;
 }

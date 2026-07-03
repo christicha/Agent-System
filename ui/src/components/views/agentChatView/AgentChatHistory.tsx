@@ -2,6 +2,9 @@ import React, { useState, useRef, useEffect, useCallback } from "react";
 import { Bubble } from "@ant-design/x";
 import XMarkdown from "@ant-design/x-markdown";
 import {
+  message,
+} from "antd";
+import {
   ToolOutlined,
   CheckCircleOutlined,
   RobotOutlined,
@@ -9,6 +12,7 @@ import {
   RightOutlined,
 } from "@ant-design/icons";
 import type { ChatMessageVO, SseMessageType, ToolCall, ToolResponse } from "../../../types";
+import { BASE_URL, getAuthHeaders } from "../../../api/http";
 
 interface AgentChatHistoryProps {
   messages: ChatMessageVO[];
@@ -124,6 +128,52 @@ const AgentChatHistory: React.FC<AgentChatHistoryProps> = ({
   // 上一次消息数量，用于检测新消息
   const prevMessagesLengthRef = useRef(messages.length);
   const loadMoreInFlightRef = useRef(false);
+
+  const downloadWithAuth = useCallback(async (url: string) => {
+    const normalizedUrl = url.startsWith("/api/")
+      ? `${BASE_URL}${url.substring("/api".length)}`
+      : url;
+    const response = await fetch(normalizedUrl, {
+      headers: {
+        ...getAuthHeaders(),
+      },
+    });
+    if (!response.ok) {
+      throw new Error(`下载失败：${response.status}`);
+    }
+    const blob = await response.blob();
+    const disposition = response.headers.get("content-disposition") || "";
+    const filenameMatch = disposition.match(/filename="?([^"]+)"?/i);
+    const fallbackName = decodeURIComponent(normalizedUrl.split("/").pop() || "download");
+    const filename = filenameMatch?.[1] || fallbackName;
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(objectUrl);
+  }, []);
+
+  const handleContentClick = useCallback(
+    async (event: React.MouseEvent<HTMLDivElement>) => {
+      const target = event.target as HTMLElement | null;
+      const anchor = target?.closest("a");
+      const href = anchor?.getAttribute("href");
+      if (!href || !href.includes("/api/skills/")) {
+        return;
+      }
+      event.preventDefault();
+      try {
+        await downloadWithAuth(href);
+      } catch (error) {
+        console.error("Skill file download failed:", error);
+        message.error(error instanceof Error ? error.message : "下载失败");
+      }
+    },
+    [downloadWithAuth],
+  );
 
   // 检查是否接近底部
   const checkIfNearBottom = useCallback(() => {
@@ -267,7 +317,7 @@ const AgentChatHistory: React.FC<AgentChatHistoryProps> = ({
                       )}
                     {/* 消息内容 */}
                     {message.content && (
-                      <div>
+                      <div onClick={handleContentClick}>
                         <XMarkdown
                           streaming={{ enableAnimation: false, hasNextChunk: true }}
                         >

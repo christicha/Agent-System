@@ -29,6 +29,7 @@ import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.DefaultToolCallingChatOptions;
 import org.springframework.ai.model.tool.ToolCallingManager;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.model.tool.ToolExecutionResult;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.util.Assert;
@@ -69,6 +70,8 @@ public class JChatMind {
 
     private List<Skill> availableSkills;
 
+    private String skillRuntimePrompt;
+
     // 工具调用管理器
     private ToolCallingManager toolCallingManager;
 
@@ -83,7 +86,7 @@ public class JChatMind {
     // 最多循环次数
     private static final Integer MAX_STEPS = 20;
 
-    private static final Integer MAX_TOOL_RETRY_TIMES = 3;
+    private static final Integer MAX_TOOL_RETRY_TIMES = 10;
 
     private static final Integer DEFAULT_MAX_MESSAGES = 20;
 
@@ -132,6 +135,7 @@ public class JChatMind {
                       List<ToolCallback> availableTools,
                       List<KnowledgeBaseDTO> availableKbs,
                       List<Skill> availableSkills,
+                      String skillRuntimePrompt,
                       String chatSessionId,
                       String turnId,
                       SseService sseService,
@@ -149,6 +153,7 @@ public class JChatMind {
         this.availableTools = availableTools;
         this.availableKbs = availableKbs;
         this.availableSkills = availableSkills == null ? List.of() : availableSkills;
+        this.skillRuntimePrompt = StringUtils.hasText(skillRuntimePrompt) ? skillRuntimePrompt : "[]";
 
         this.chatSessionId = chatSessionId;
         this.turnId = turnId;
@@ -173,9 +178,16 @@ public class JChatMind {
 
         // 关闭 SpringAI 自带的内部的工具调用自动执行功能
         this.chatOptions = buildRequestChatOptions(agentChatOptions);
+        bindToolCallbacksToChatOptions();
 
         // 工具调用管理器
         this.toolCallingManager = ToolCallingManager.builder().build();
+    }
+
+    private void bindToolCallbacksToChatOptions() {
+        if (this.chatOptions instanceof ToolCallingChatOptions toolCallingChatOptions) {
+            toolCallingChatOptions.setToolCallbacks(this.availableTools == null ? List.of() : this.availableTools);
+        }
     }
 
     private ChatOptions buildRequestChatOptions(AgentDTO.ChatOptions agentChatOptions) {
@@ -368,6 +380,9 @@ public class JChatMind {
                 【额外信息】
                 - 你目前拥有的知识库列表以及描述：%s
                 - 如果有缺失的上下文时，优先从知识库中进行搜索
+                - 激活的 Skill 可能额外提供脚本工具和静态资源。只有下方列出的脚本工具可以调用；未列出的 Skill 脚本禁止假设存在。
+                - Skill asset 不进入 RAG，它们只作为静态资源元数据供你理解脚本可参考的文件。需要下载脚本输出时，使用工具结果里的 downloadUrl。
+                - Skill 脚本工具返回 ToolResult<SkillScriptExecutionResult>。必须读取 result.outputMode：DIRECT_OUTPUT 表示直接根据 stdout 回答；DOWNLOAD_OUTPUT 表示总结 stdout 并把 downloads 中的 downloadUrl 提供给用户。
 
                 【天气工具调用规则】
                 - 用户查询任何新地点的天气时，必须先调用 resolve_adcode，参数是用户提供的地点名称。
@@ -378,12 +393,13 @@ public class JChatMind {
 
                 【最终回答规则】
                 - 工具执行完成后，必须直接输出面向用户的自然语言最终回答。
+                - 如果脚本工具结果的 hasDownloads=false，不要编造下载文件；如果 hasDownloads=true，必须明确列出可下载文件名和链接。
                 - 没有下一步工具时直接输出回答文本。
                 """.formatted(this.availableKbs + "\nEnabled skills: " + formatSkillsForPrompt()
                         + "\nOnly the skills selected by the configured skill router for this user request are listed above. "
                         + "Their knowledge bases are merged into the available knowledge bases. "
                         + "Follow the selected skill's howToUse, constraints, and outputFormat when relevant. "
-                        + "Skills only provide prompt guidance and knowledge sources; they do not add extra executable actions.");
+                        + "Activated skill runtime resources:\n" + this.skillRuntimePrompt);
 
         // 将 thinkPrompt 通过 .user(thinkPrompt) 的方式构造进入 chatClient 中
         // 既能让每次 messageList 的最后一条是 本条提示词，

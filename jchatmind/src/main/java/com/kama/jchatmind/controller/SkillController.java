@@ -3,8 +3,13 @@ package com.kama.jchatmind.controller;
 import com.kama.jchatmind.model.response.CreateSkillResponse;
 import com.kama.jchatmind.model.response.GetSkillsResponse;
 import com.kama.jchatmind.model.common.ApiResponse;
+import com.kama.jchatmind.model.entity.SkillAsset;
 import com.kama.jchatmind.service.SkillService;
+import com.kama.jchatmind.service.SkillScriptRuntimeService;
 import lombok.AllArgsConstructor;
+import org.springframework.core.io.Resource;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -19,6 +24,7 @@ import org.springframework.web.multipart.MultipartFile;
 @AllArgsConstructor
 public class SkillController {
     private final SkillService skillService;
+    private final SkillScriptRuntimeService skillScriptRuntimeService;
 
     @GetMapping("/skills")
     public ApiResponse<GetSkillsResponse> getSkills() {
@@ -34,5 +40,25 @@ public class SkillController {
     public ApiResponse<Void> deleteSkill(@PathVariable String skillId) {
         skillService.deleteSkill(skillId);
         return ApiResponse.success();
+    }
+
+    @GetMapping("/skills/assets/{assetId}/download")
+    public ResponseEntity<Resource> downloadAsset(@PathVariable String assetId) {
+        SkillAsset asset = skillScriptRuntimeService.getAsset(assetId);
+        Resource resource = skillScriptRuntimeService.loadAsset(assetId);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + asset.getFilename() + "\"")
+                .header(HttpHeaders.CONTENT_TYPE, asset.getContentType())
+                .body(resource);
+    }
+
+    @GetMapping("/skills/{skillId}/script-runs/{runId}/files/{filename:.+}")
+    public ResponseEntity<Resource> downloadScriptOutput(@PathVariable String skillId,
+                                                         @PathVariable String runId,
+                                                         @PathVariable String filename) {
+        Resource resource = skillScriptRuntimeService.loadScriptOutput(skillId, runId, filename);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .body(resource);
     }
 }

@@ -128,6 +128,21 @@ const SkillView: React.FC = () => {
       },
     },
     {
+      title: "扩展资源",
+      key: "runtime",
+      width: 150,
+      render: (_: unknown, record: SkillVO) => (
+        <div className="space-y-1">
+          <Tag color={(record.scriptCount ?? 0) > 0 ? "blue" : "default"}>
+            脚本 {record.scriptCount ?? 0}
+          </Tag>
+          <Tag color={(record.assetCount ?? 0) > 0 ? "cyan" : "default"}>
+            Asset {record.assetCount ?? 0}
+          </Tag>
+        </div>
+      ),
+    },
+    {
       title: "操作",
       key: "action",
       width: 100,
@@ -186,7 +201,7 @@ const SkillView: React.FC = () => {
               </Button>
             </Upload>
             <Text type="secondary" className="mt-2 block text-xs">
-              必须包含 SKILL.md 或 skill.md；knowledge、references 下的 Markdown/PDF 会自动进入 Skill 知识源。
+              必须包含 SKILL.md 或 skill.md；knowledge、references 下的 Markdown/PDF 会自动进入 Skill 知识源；script/scripts 会注册为脚本工具，asset/assets 会保存为静态资源元数据。
             </Text>
           </Card>
         </div>
