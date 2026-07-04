@@ -45,15 +45,19 @@ public class ScopedKnowledgeTool implements Tool {
             return ToolResult.failure("Knowledge base id cannot be empty", true,
                     "Choose one of the allowed knowledge base ids from the agent context.");
         }
-        if (!allowedKbIds.contains(kbsId)) {
-            return ToolResult.failure("Knowledge base is not allowed for this agent: " + kbsId, false,
-                    "Use only the knowledge base ids listed in the current agent context.");
-        }
         if (query == null || query.isBlank()) {
             return ToolResult.failure("Query cannot be empty", true,
                     "Ask the user to provide a concrete search query.");
         }
-        List<String> chunks = ragService.similaritySearch(kbsId, query);
+        String effectiveKbId = resolveEffectiveKbId(kbsId);
+        if (effectiveKbId == null) {
+            return ToolResult.failure(
+                    "Knowledge base is not allowed for this agent: " + kbsId,
+                    true,
+                    "Retry KnowledgeTool with one of these currently allowed knowledge base ids: " + allowedKbIds
+            );
+        }
+        List<String> chunks = ragService.similaritySearch(effectiveKbId, query);
         if (chunks.isEmpty()) {
             return ToolResult.failure("No relevant knowledge chunks found", true,
                     "Try a more specific query or confirm the knowledge base contains relevant documents.");
@@ -62,5 +66,15 @@ public class ScopedKnowledgeTool implements Tool {
                 String.join("\n", chunks),
                 "RAG returned non-empty top chunks after hybrid retrieval and reranking."
         ));
+    }
+
+    private String resolveEffectiveKbId(String requestedKbId) {
+        if (allowedKbIds.contains(requestedKbId)) {
+            return requestedKbId;
+        }
+        if (allowedKbIds.size() == 1) {
+            return allowedKbIds.iterator().next();
+        }
+        return null;
     }
 }

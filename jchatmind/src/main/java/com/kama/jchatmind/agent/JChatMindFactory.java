@@ -281,6 +281,10 @@ public class JChatMindFactory {
                 .map(KnowledgeBaseDTO::getId)
                 .filter(Objects::nonNull)
                 .toList();
+        log.info("Agent runtime knowledge bases: agentId={}, sessionId={}, kbIds={}",
+                agentId,
+                chatSessionId,
+                runtimeKbIds);
         // 解析 agent 支持的工具调用
         List<Tool> runtimeTools = resolveRuntimeTools(agentConfig, runtimeKbIds);
         // 将工具调用转换成 ToolCallback 的形式

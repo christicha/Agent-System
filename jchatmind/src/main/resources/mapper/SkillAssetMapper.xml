@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.kama.jchatmind.mapper.SkillAssetMapper">
+
+    <resultMap id="BaseResultMap" type="com.kama.jchatmind.model.entity.SkillAsset">
+        <id property="id" column="id" jdbcType="VARCHAR"/>
+        <result property="skillId" column="skill_id" jdbcType="VARCHAR"/>
+        <result property="userId" column="user_id" jdbcType="VARCHAR"/>
+        <result property="filename" column="filename" jdbcType="VARCHAR"/>
+        <result property="relativePath" column="relative_path" jdbcType="VARCHAR"/>
+        <result property="filePath" column="file_path" jdbcType="VARCHAR"/>
+        <result property="contentType" column="content_type" jdbcType="VARCHAR"/>
+        <result property="size" column="size" jdbcType="BIGINT"/>
+        <result property="contentPreview" column="content_preview" jdbcType="VARCHAR"/>
+        <result property="metadata" column="metadata" jdbcType="VARCHAR"/>
+        <result property="createdAt" column="created_at" jdbcType="TIMESTAMP"/>
+        <result property="updatedAt" column="updated_at" jdbcType="TIMESTAMP"/>
+    </resultMap>
+
+    <insert id="insert" parameterType="com.kama.jchatmind.model.entity.SkillAsset">
+        INSERT INTO skill_asset
+        (
+            id, skill_id, user_id, filename, relative_path, file_path,
+            content_type, size, content_preview, metadata, created_at, updated_at
+        )
+        VALUES
+        (
+            CAST(#{id} AS uuid),
+            CAST(#{skillId} AS uuid),
+            CAST(#{userId} AS uuid),
+            #{filename},
+            #{relativePath},
+            #{filePath},
+            #{contentType},
+            #{size},
+            #{contentPreview},
+            CAST(#{metadata} AS jsonb),
+            #{createdAt},
+            #{updatedAt}
+        )
+    </insert>
+
+    <select id="selectByIdAndUserId" resultMap="BaseResultMap">
+        SELECT id,
+               skill_id,
+               user_id,
+               filename,
+               relative_path,
+               file_path,
+               content_type,
+               size,
+               content_preview,
+               metadata::text AS metadata,
+               created_at,
+               updated_at
+        FROM skill_asset
+        WHERE id = CAST(#{id} AS uuid)
+          AND user_id = CAST(#{userId} AS uuid)
+    </select>
+
+    <select id="selectBySkillIdsAndUserId" resultMap="BaseResultMap">
+        SELECT id,
+               skill_id,
+               user_id,
+               filename,
+               relative_path,
+               file_path,
+               content_type,
+               size,
+               content_preview,
+               metadata::text AS metadata,
+               created_at,
+               updated_at
+        FROM skill_asset
+        WHERE user_id = CAST(#{userId} AS uuid)
+          AND skill_id IN
+        <foreach item="skillId" collection="skillIds" separator="," open="(" close=")">
+            CAST(#{skillId} AS uuid)
+        </foreach>
+        ORDER BY created_at ASC
+    </select>
+
+    <select id="selectBySkillIdAndUserId" resultMap="BaseResultMap">
+        SELECT id,
+               skill_id,
+               user_id,
+               filename,
+               relative_path,
+               file_path,
+               content_type,
+               size,
+               content_preview,
+               metadata::text AS metadata,
+               created_at,
+               updated_at
+        FROM skill_asset
+        WHERE user_id = CAST(#{userId} AS uuid)
+          AND skill_id = CAST(#{skillId} AS uuid)
+        ORDER BY created_at ASC
+    </select>
+
+    <delete id="deleteBySkillIdAndUserId">
+        DELETE FROM skill_asset
+        WHERE skill_id = CAST(#{skillId} AS uuid)
+          AND user_id = CAST(#{userId} AS uuid)
+    </delete>
+</mapper>

@@ -380,6 +380,7 @@ public class JChatMind {
                 【额外信息】
                 - 你目前拥有的知识库列表以及描述：%s
                 - 如果有缺失的上下文时，优先从知识库中进行搜索
+                - 调用 KnowledgeTool 时，kbsId 只能填写“你目前拥有的知识库列表”中明确列出的 id。不要使用旧上下文、未激活 Skill、或 Skill 列表里没有出现在当前知识库列表中的 knowledgeBaseId。
                 - 激活的 Skill 可能额外提供脚本工具和静态资源。只有下方列出的脚本工具可以调用；未列出的 Skill 脚本禁止假设存在。
                 - Skill asset 不进入 RAG，它们只作为静态资源元数据供你理解脚本可参考的文件。需要下载脚本输出时，使用工具结果里的 downloadUrl。
                 - Skill 脚本工具返回 ToolResult<SkillScriptExecutionResult>。必须读取 result.outputMode：DIRECT_OUTPUT 表示直接根据 stdout 回答；DOWNLOAD_OUTPUT 表示总结 stdout 并把 downloads 中的 downloadUrl 提供给用户。
