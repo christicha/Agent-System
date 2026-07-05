@@ -5,6 +5,8 @@ import {
   deleteChatSession,
 } from "../api/api.ts";
 
+const CHAT_SESSIONS_CHANGED_EVENT = "jchatmind:chat-sessions-changed";
+
 interface ChatSessionsContextType {
   chatSessions: ChatSessionVO[];
   loading: boolean;
@@ -32,11 +34,19 @@ export function ChatSessionsProvider({ children }: { children: React.ReactNode }
 
   useEffect(() => {
     fetchChatSessions();
+    const handleChatSessionsChanged = () => {
+      fetchChatSessions();
+    };
+    window.addEventListener(CHAT_SESSIONS_CHANGED_EVENT, handleChatSessionsChanged);
+    return () => {
+      window.removeEventListener(CHAT_SESSIONS_CHANGED_EVENT, handleChatSessionsChanged);
+    };
   }, [fetchChatSessions]);
 
   const deleteChatSessionHandle = useCallback(async (chatSessionId: string) => {
     await deleteChatSession(chatSessionId);
     await fetchChatSessions();
+    window.dispatchEvent(new Event(CHAT_SESSIONS_CHANGED_EVENT));
   }, [fetchChatSessions]);
 
   return (

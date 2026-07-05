@@ -176,7 +176,7 @@ const SkillView: React.FC = () => {
                   Skill 管理
                 </Title>
                 <Paragraph className="mb-0 text-gray-600">
-                  上传 zip 格式 Skill 包。后端会校验 SKILL.md/skill.md，并把 Skill 自带文档作为内置知识源索引。
+                  上传 zip 格式 Skill 包。后端会校验 SKILL.md/skill.md 或 README.md，并把 Skill 自带 references 文档作为内置知识源索引。
                 </Paragraph>
               </div>
             </div>
@@ -201,7 +201,7 @@ const SkillView: React.FC = () => {
               </Button>
             </Upload>
             <Text type="secondary" className="mt-2 block text-xs">
-              必须包含 SKILL.md 或 skill.md；knowledge、references 下的 Markdown/PDF 会自动进入 Skill 知识源；script/scripts 会注册为脚本工具，asset/assets 会保存为静态资源元数据。
+              必须包含 SKILL.md、skill.md 或 README.md；任意目录下的 Markdown/PDF 会归一化到 references 并进入 Skill 知识源；脚本和静态资源会保留原始路径注册，避免内部相对路径失效。
             </Text>
           </Card>
         </div>

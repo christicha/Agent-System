@@ -11,9 +11,11 @@ import com.kama.jchatmind.config.ChatModelProperties;
 import com.kama.jchatmind.converter.AgentConverter;
 import com.kama.jchatmind.exception.BizException;
 import com.kama.jchatmind.mapper.AgentMapper;
+import com.kama.jchatmind.mapper.ChatSessionMapper;
 import com.kama.jchatmind.mapper.KnowledgeBaseMapper;
 import com.kama.jchatmind.model.dto.AgentDTO;
 import com.kama.jchatmind.model.entity.Agent;
+import com.kama.jchatmind.model.entity.ChatSession;
 import com.kama.jchatmind.model.entity.KnowledgeBase;
 import com.kama.jchatmind.model.request.CreateAgentRequest;
 import com.kama.jchatmind.model.request.UpdateAgentRequest;
@@ -21,6 +23,7 @@ import com.kama.jchatmind.model.response.CreateAgentResponse;
 import com.kama.jchatmind.model.response.GetAgentsResponse;
 import com.kama.jchatmind.model.vo.AgentVO;
 import com.kama.jchatmind.service.AgentFacadeService;
+import com.kama.jchatmind.agent.context.ConversationContextCache;
 import com.kama.jchatmind.service.ToolFacadeService;
 import lombok.AllArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -37,6 +40,7 @@ import java.util.UUID;
 public class AgentFacadeServiceImpl implements AgentFacadeService {
 
     private final AgentMapper agentMapper;
+    private final ChatSessionMapper chatSessionMapper;
     private final KnowledgeBaseMapper knowledgeBaseMapper;
     private final AgentConverter agentConverter;
     private final ChatClientRegistry chatClientRegistry;
@@ -44,6 +48,7 @@ public class AgentFacadeServiceImpl implements AgentFacadeService {
     private final ToolFacadeService toolFacadeService;
     private final SkillService skillService;
     private final CurrentUser currentUser;
+    private final ConversationContextCache conversationContextCache;
 
     @Override
     public GetAgentsResponse getAgents() {
@@ -102,6 +107,12 @@ public class AgentFacadeServiceImpl implements AgentFacadeService {
         Agent agent = agentMapper.selectByIdAndUserId(agentId, userId);
         if (agent == null) {
             throw new BizException("Agent does not exist or is not accessible: " + agentId);
+        }
+
+        List<ChatSession> sessions = chatSessionMapper.selectByAgentIdAndUserId(agentId, userId);
+        chatSessionMapper.deleteByAgentIdAndUserId(agentId, userId);
+        for (ChatSession session : sessions) {
+            conversationContextCache.evict(session.getId());
         }
 
         int result = agentMapper.deleteByIdAndUserId(agentId, userId);

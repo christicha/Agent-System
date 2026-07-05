@@ -79,6 +79,14 @@
         ORDER BY created_at ASC
     </select>
 
+    <update id="updateMetadataByIdAndUserId">
+        UPDATE skill_script
+        SET metadata = CAST(#{metadata} AS jsonb),
+            updated_at = NOW()
+        WHERE id = CAST(#{id} AS uuid)
+          AND user_id = CAST(#{userId} AS uuid)
+    </update>
+
     <delete id="deleteBySkillIdAndUserId">
         DELETE FROM skill_script
         WHERE skill_id = CAST(#{skillId} AS uuid)

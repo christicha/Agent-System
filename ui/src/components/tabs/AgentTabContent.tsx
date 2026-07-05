@@ -15,7 +15,7 @@ interface AgentTabContentProps {
   onCreateAgentClick: () => void;
   onSelectAgent: (agentId: string) => void;
   onEditAgent?: (agent: AgentVO) => void;
-  onDeleteAgent?: (agentId: string) => void;
+  onDeleteAgent?: (agentId: string) => void | Promise<void>;
 }
 
 const AgentTabContent: React.FC<AgentTabContentProps> = ({

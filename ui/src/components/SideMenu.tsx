@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { LogoutOutlined, RobotOutlined, UserOutlined } from "@ant-design/icons";
 import { Button, Tabs, Tooltip, type TabsProps } from "antd";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import AgentTabContent from "./tabs/AgentTabContent.tsx";
 import AddAgentModal from "./modals/AddAgentModal.tsx";
 import ChatTabContent from "./tabs/ChatTabContent.tsx";
@@ -17,6 +17,7 @@ interface SideMenuProps {
 
 const SideMenu: React.FC<SideMenuProps> = ({ currentUserEmail, onLogout }) => {
   const navigate = useNavigate();
+  const location = useLocation();
   const [loggingOut, setLoggingOut] = useState(false);
 
   const [isAddAgentModalOpen, setIsAddAgentModalOpen] = useState(false);
@@ -54,6 +55,14 @@ const SideMenu: React.FC<SideMenuProps> = ({ currentUserEmail, onLogout }) => {
     deleteKnowledgeBaseHandle,
   } = useKnowledgeBases();
 
+  const handleDeleteAgent = async (agentId: string) => {
+    await deleteAgentHandle(agentId);
+    if (location.pathname.startsWith("/chat")) {
+      navigate("/chat", { replace: true });
+    }
+    setActiveKey("chat");
+  };
+
   // 处理标签页切换
   const handleTabChange = (key: string) => {
     setActiveKey(key);
@@ -79,7 +88,7 @@ const SideMenu: React.FC<SideMenuProps> = ({ currentUserEmail, onLogout }) => {
             setEditingAgent(agent);
             setIsAddAgentModalOpen(true);
           }}
-          onDeleteAgent={deleteAgentHandle}
+          onDeleteAgent={handleDeleteAgent}
         />
       ),
     },

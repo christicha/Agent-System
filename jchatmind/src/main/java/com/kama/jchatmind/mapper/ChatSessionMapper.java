@@ -32,6 +32,8 @@ public interface ChatSessionMapper {
 
     int deleteByIdAndUserId(@Param("id") String id, @Param("userId") String userId);
 
+    int deleteByAgentIdAndUserId(@Param("agentId") String agentId, @Param("userId") String userId);
+
     int updateById(ChatSession chatSession);
 
     int updateByIdAndUserId(@Param("chatSession") ChatSession chatSession, @Param("userId") String userId);

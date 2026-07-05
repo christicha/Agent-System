@@ -35,6 +35,10 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -328,7 +332,11 @@ public class JChatMind {
                              whenToUse=%s,
                              howToUse=%s,
                              constraints=%s,
-                             outputFormat=%s}
+                             outputFormat=%s,
+                             skillPrompt=
+                             <<<SKILL_PROMPT
+                             %s
+                             SKILL_PROMPT>>>}
                             """.formatted(
                             skill.getId(),
                             skill.getName(),
@@ -337,10 +345,28 @@ public class JChatMind {
                             metadata.getWhenToUse(),
                             metadata.getHowToUse(),
                             metadata.getConstraints(),
-                            metadata.getOutputFormat()
+                            metadata.getOutputFormat(),
+                            readSkillPrompt(skill)
                     );
                 })
                 .collect(Collectors.joining("\n"));
+    }
+
+    private String readSkillPrompt(Skill skill) {
+        if (skill == null || !StringUtils.hasText(skill.getSkillMdPath())) {
+            return "";
+        }
+        try {
+            Path skillPromptPath = Path.of(skill.getSkillMdPath()).toAbsolutePath().normalize();
+            if (!Files.isRegularFile(skillPromptPath)) {
+                return "";
+            }
+            return Files.readString(skillPromptPath, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            log.warn("Failed to read activated skill prompt: skillId={}, path={}",
+                    skill.getId(), skill.getSkillMdPath(), e);
+            return "";
+        }
     }
 
     private SkillMetadata parseSkillMetadata(Skill skill) {
@@ -384,6 +410,7 @@ public class JChatMind {
                 - 激活的 Skill 可能额外提供脚本工具和静态资源。只有下方列出的脚本工具可以调用；未列出的 Skill 脚本禁止假设存在。
                 - Skill asset 不进入 RAG，它们只作为静态资源元数据供你理解脚本可参考的文件。需要下载脚本输出时，使用工具结果里的 downloadUrl。
                 - Skill 脚本工具返回 ToolResult<SkillScriptExecutionResult>。必须读取 result.outputMode：DIRECT_OUTPUT 表示直接根据 stdout 回答；DOWNLOAD_OUTPUT 表示总结 stdout 并把 downloads 中的 downloadUrl 提供给用户。
+                - 如果要把一个脚本生成的文件传给下一个脚本，不要把 downloadUrl 当成本地文件路径；请优先传 downloads 里的 artifactId，其次传 relativePath。
 
                 【天气工具调用规则】
                 - 用户查询任何新地点的天气时，必须先调用 resolve_adcode，参数是用户提供的地点名称。
@@ -400,6 +427,9 @@ public class JChatMind {
                         + "\nOnly the skills selected by the configured skill router for this user request are listed above. "
                         + "Their knowledge bases are merged into the available knowledge bases. "
                         + "Follow the selected skill's howToUse, constraints, and outputFormat when relevant. "
+                        + "Direct skill script tools may be called by their exposed tool names. "
+                        + "CLI-only skill scripts are not exposed as direct tools; use execute_skill_cli with the listed command tokens, workingDirectory, args, and argStyle. "
+                        + "Do not claim a skill script is unavailable when it is listed below; choose either the direct tool or execute_skill_cli according to its exposure mode. "
                         + "Activated skill runtime resources:\n" + this.skillRuntimePrompt);
 
         // 将 thinkPrompt 通过 .user(thinkPrompt) 的方式构造进入 chatClient 中

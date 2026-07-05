@@ -1,6 +1,7 @@
 package com.kama.jchatmind.service.impl;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kama.jchatmind.model.dto.SkillMetadata;
 import com.kama.jchatmind.model.response.CreateSkillResponse;
@@ -9,6 +10,7 @@ import com.kama.jchatmind.model.entity.Skill;
 import com.kama.jchatmind.mapper.SkillMapper;
 import com.kama.jchatmind.auth.CurrentUser;
 import com.kama.jchatmind.exception.BizException;
+import com.kama.jchatmind.mapper.AgentMapper;
 import com.kama.jchatmind.mapper.DocumentMapper;
 import com.kama.jchatmind.mapper.KnowledgeBaseMapper;
 import com.kama.jchatmind.mapper.SkillAssetMapper;
@@ -26,6 +28,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
@@ -69,10 +72,23 @@ public class SkillServiceImpl implements SkillService {
     private static final String DOCUMENT_STATUS_FAILED = "FAILED";
     private static final int ASSET_PREVIEW_LIMIT = 2000;
     private static final int MAX_TOOL_NAME_LENGTH = 64;
+    private static final String REFERENCES_DIR = "references";
+    private static final String SCRIPTS_DIR = "scripts";
+    private static final String ASSETS_DIR = "assets";
+    private static final String MANIFEST_FILE = "manifest.json";
+    private static final List<String> SCRIPT_DECLARATION_CANDIDATES = List.of(
+            "skill-scripts.json",
+            "scripts.json",
+            "skill/skill-scripts.json",
+            "skill/scripts.json",
+            "scripts/skill-scripts.json",
+            "scripts/scripts.json"
+    );
 
     private final SkillMapper skillMapper;
     private final SkillScriptMapper skillScriptMapper;
     private final SkillAssetMapper skillAssetMapper;
+    private final AgentMapper agentMapper;
     private final KnowledgeBaseMapper knowledgeBaseMapper;
     private final DocumentMapper documentMapper;
     private final DocumentStorageService documentStorageService;
@@ -140,9 +156,10 @@ public class SkillServiceImpl implements SkillService {
                 throw new BizException("Failed to create skill");
             }
 
-            registerSkillScripts(skillRoot, skillId, userId);
-            registerSkillAssets(skillRoot, skillId, userId);
-            indexSkillDocuments(skillRoot, skillMd, kbId, skillId, userId);
+            SkillPackageLayout layout = normalizeSkillPackage(skillRoot, skillMd);
+            registerSkillScripts(skillRoot, layout.scripts(), skillId, userId);
+            registerSkillAssets(skillRoot, layout.assets(), skillId, userId);
+            indexSkillDocuments(layout.references(), skillMd, kbId, skillId, userId);
             return CreateSkillResponse.builder().skillId(skillId).build();
         } catch (BizException e) {
             throw e;
@@ -163,6 +180,7 @@ public class SkillServiceImpl implements SkillService {
         if (deleted <= 0) {
             throw new BizException("Failed to delete skill");
         }
+        agentMapper.removeSkillFromAgents(skillId, userId);
         skillScriptMapper.deleteBySkillIdAndUserId(skillId, userId);
         skillAssetMapper.deleteBySkillIdAndUserId(skillId, userId);
         knowledgeBaseMapper.deleteByIdAndUserId(skill.getKbId(), userId);
@@ -203,19 +221,140 @@ public class SkillServiceImpl implements SkillService {
     }
 
     private Path findSkillMarkdown(Path skillRoot) {
-        for (String candidate : README_CANDIDATES) {
-            Path readme = skillRoot.resolve(candidate).normalize();
-            if (readme.startsWith(skillRoot) && Files.isRegularFile(readme)) {
-                return readme;
-            }
-        }
         for (String candidate : SKILL_MD_CANDIDATES) {
             Path skillMd = skillRoot.resolve(candidate).normalize();
             if (skillMd.startsWith(skillRoot) && Files.isRegularFile(skillMd)) {
                 return skillMd;
             }
         }
-        throw new BizException("Skill package must contain README.md, SKILL.md, or skill.md");
+        for (String candidate : README_CANDIDATES) {
+            Path readme = skillRoot.resolve(candidate).normalize();
+            if (readme.startsWith(skillRoot) && Files.isRegularFile(readme)) {
+                return readme;
+            }
+        }
+        try (var stream = Files.walk(skillRoot)) {
+            List<Path> allMarkdown = stream
+                    .filter(Files::isRegularFile)
+                    .filter(this::isSkillMarkdownName)
+                    .toList();
+            return allMarkdown.stream()
+                    .filter(path -> path.getFileName().toString().equalsIgnoreCase("SKILL.md"))
+                    .findFirst()
+                    .or(() -> allMarkdown.stream()
+                            .filter(path -> path.getFileName().toString().equalsIgnoreCase("README.md"))
+                            .findFirst())
+                    .orElseThrow(() -> new BizException("Skill package must contain SKILL.md, skill.md, or README.md"));
+        } catch (IOException e) {
+            throw new BizException("Failed to scan skill package: " + e.getMessage());
+        }
+    }
+
+    private boolean isSkillMarkdownName(Path path) {
+        String filename = path.getFileName() == null ? "" : path.getFileName().toString().toLowerCase();
+        return "skill.md".equals(filename) || "readme.md".equals(filename);
+    }
+
+    private SkillPackageLayout normalizeSkillPackage(Path skillRoot, Path skillMd) throws Exception {
+        List<Path> scripts = new ArrayList<>();
+        List<Path> references = new ArrayList<>();
+        List<Path> assets = new ArrayList<>();
+
+        for (Path source : collectPackageFiles(skillRoot)) {
+            if (samePath(source, skillMd)) {
+                continue;
+            }
+            if (isSupportedScript(source)) {
+                scripts.add(source.toAbsolutePath().normalize());
+            } else if (isSupportedReferenceDocument(source)) {
+                references.add(copyToNormalizedDirectory(skillRoot, source, REFERENCES_DIR));
+            } else if (isAssetCandidate(source)) {
+                assets.add(source.toAbsolutePath().normalize());
+            }
+        }
+
+        SkillPackageLayout layout = new SkillPackageLayout(
+                scripts.stream().distinct().toList(),
+                assets.stream().distinct().toList(),
+                references.stream().distinct().toList()
+        );
+        writeSkillManifest(skillRoot, layout);
+        log.info("Skill package normalized: root={}, scripts={}, references={}, assets={}",
+                skillRoot, layout.scripts().size(), layout.references().size(), layout.assets().size());
+        return layout;
+    }
+
+    private List<Path> collectPackageFiles(Path skillRoot) throws IOException {
+        try (var stream = Files.walk(skillRoot)) {
+            return stream
+                    .filter(Files::isRegularFile)
+                    .filter(path -> !isInsideRunsDirectory(skillRoot, path))
+                    .filter(path -> !MANIFEST_FILE.equalsIgnoreCase(path.getFileName().toString()))
+                    .toList();
+        }
+    }
+
+    private Path copyToNormalizedDirectory(Path skillRoot, Path source, String directoryName) throws IOException {
+        Path targetDir = skillRoot.resolve(directoryName).toAbsolutePath().normalize();
+        Path normalizedSource = source.toAbsolutePath().normalize();
+        if (normalizedSource.startsWith(targetDir)) {
+            return source;
+        }
+
+        Files.createDirectories(targetDir);
+        String filename = normalizedFilename(skillRoot, source);
+        Path target = uniqueTargetPath(targetDir.resolve(filename));
+        Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
+        return target;
+    }
+
+    private String normalizedFilename(Path skillRoot, Path source) {
+        String relative = skillRoot.relativize(source).toString().replace("\\", "__").replace("/", "__");
+        String sanitized = relative.replaceAll("[^a-zA-Z0-9._-]", "_");
+        return sanitized.isBlank() ? source.getFileName().toString().replaceAll("[^a-zA-Z0-9._-]", "_") : sanitized;
+    }
+
+    private Path uniqueTargetPath(Path target) {
+        if (!Files.exists(target)) {
+            return target;
+        }
+        String filename = target.getFileName().toString();
+        String base = stripExtension(filename);
+        String extension = filename.contains(".") ? filename.substring(filename.lastIndexOf('.')) : "";
+        Path parent = target.getParent();
+        int index = 1;
+        Path candidate;
+        do {
+            candidate = parent.resolve(base + "_" + index++ + extension);
+        } while (Files.exists(candidate));
+        return candidate;
+    }
+
+    private boolean samePath(Path left, Path right) {
+        return left.toAbsolutePath().normalize().equals(right.toAbsolutePath().normalize());
+    }
+
+    private boolean isAssetCandidate(Path path) {
+        String filename = path.getFileName() == null ? "" : path.getFileName().toString();
+        return !filename.isBlank() && !filename.startsWith(".");
+    }
+
+    private void writeSkillManifest(Path skillRoot, SkillPackageLayout layout) throws IOException {
+        Map<String, Object> manifest = new LinkedHashMap<>();
+        manifest.put("references", toRelativePaths(skillRoot, layout.references()));
+        manifest.put("scripts", toRelativePaths(skillRoot, layout.scripts()));
+        manifest.put("assets", toRelativePaths(skillRoot, layout.assets()));
+        Files.writeString(
+                skillRoot.resolve(MANIFEST_FILE),
+                objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(manifest),
+                StandardCharsets.UTF_8
+        );
+    }
+
+    private List<String> toRelativePaths(Path skillRoot, List<Path> paths) {
+        return paths.stream()
+                .map(path -> skillRoot.relativize(path).toString().replace("\\", "/"))
+                .toList();
     }
 
     private String createSkillKnowledgeBase(String userId, String skillId, String name, String description)
@@ -238,55 +377,53 @@ public class SkillServiceImpl implements SkillService {
         return knowledgeBase.getId();
     }
 
-    private void indexSkillDocuments(Path skillRoot, Path skillMd, String kbId, String skillId, String userId) throws Exception {
+    private void indexSkillDocuments(List<Path> referenceDocs, Path skillMd, String kbId, String skillId, String userId) throws Exception {
         List<Path> docs = new ArrayList<>();
-        docs.add(skillMd);
-        collectNestedKnowledgeDocuments(skillRoot, docs);
+        for (Path referenceDoc : referenceDocs) {
+            if (!docs.contains(referenceDoc)) {
+                docs.add(referenceDoc);
+            }
+        }
 
         for (Path doc : docs) {
             createDocumentAndEnqueue(kbId, skillId, userId, doc);
         }
     }
 
-    private void collectNestedKnowledgeDocuments(Path skillRoot, List<Path> docs) throws IOException {
-        try (var stream = Files.walk(skillRoot)) {
-            List<Path> knowledgeDirs = stream
-                    .filter(Files::isDirectory)
-                    .filter(this::isKnowledgeDirectory)
-                    .toList();
-            for (Path knowledgeDir : knowledgeDirs) {
-                collectKnowledgeDocuments(knowledgeDir, docs);
-            }
-        }
-    }
-
-    private boolean isKnowledgeDirectory(Path path) {
-        String dirName = path.getFileName() == null ? "" : path.getFileName().toString().toLowerCase();
-        return "references".equals(dirName) || "knowledge".equals(dirName);
-    }
-
-    private void registerSkillScripts(Path skillRoot, String skillId, String userId) throws Exception {
-        List<Path> scripts = collectFilesInNamedDirectories(skillRoot, List.of("script", "scripts"))
-                .stream()
-                .filter(this::isSupportedScript)
-                .toList();
+    private void registerSkillScripts(Path skillRoot, List<Path> scripts, String skillId, String userId) throws Exception {
+        Map<String, SkillScriptDeclaration> declarations = loadScriptDeclarations(skillRoot);
         int index = 0;
         for (Path script : scripts) {
             String scriptId = UUID.randomUUID().toString();
             String filename = script.getFileName().toString();
-            String runtime = runtimeOf(filename);
-            String toolName = buildToolName(skillId, filename, index++);
+            String relativePath = skillRoot.relativize(script).toString().replace("\\", "/");
+            SkillScriptDeclaration declaration = declarations.get(relativePath);
+            String runtime = StringUtils.hasText(declaration == null ? null : declaration.runtime())
+                    ? declaration.runtime()
+                    : runtimeOf(filename);
+            String toolName = StringUtils.hasText(declaration == null ? null : declaration.toolName())
+                    ? declaration.toolName()
+                    : buildToolName(skillId, filename, index++);
             LocalDateTime now = LocalDateTime.now();
             Map<String, Object> metadata = new LinkedHashMap<>();
-            metadata.put("relativePath", skillRoot.relativize(script).toString().replace("\\", "/"));
+            metadata.put("relativePath", relativePath);
             metadata.put("sourceType", "SKILL_SCRIPT");
+            metadata.put("executionMode", scriptExecutionMode(declaration));
+            if (declaration != null) {
+                metadata.put("command", declaration.command());
+                metadata.put("workingDirectory", declaration.workingDirectory());
+                metadata.put("requiredArgs", declaration.requiredArgs());
+                metadata.put("argStyle", declaration.argStyle());
+            }
             SkillScript skillScript = SkillScript.builder()
                     .id(scriptId)
                     .skillId(skillId)
                     .userId(userId)
                     .toolName(toolName)
                     .name(stripExtension(filename))
-                    .description(extractScriptDescription(script))
+                    .description(StringUtils.hasText(declaration == null ? null : declaration.description())
+                            ? declaration.description()
+                            : extractScriptDescription(script))
                     .scriptPath(script.toAbsolutePath().normalize().toString())
                     .runtime(runtime)
                     .metadata(objectMapper.writeValueAsString(metadata))
@@ -298,8 +435,150 @@ public class SkillServiceImpl implements SkillService {
         }
     }
 
-    private void registerSkillAssets(Path skillRoot, String skillId, String userId) throws Exception {
-        List<Path> assets = collectFilesInNamedDirectories(skillRoot, List.of("asset", "assets"));
+    private Map<String, SkillScriptDeclaration> loadScriptDeclarations(Path skillRoot) {
+        for (String candidate : SCRIPT_DECLARATION_CANDIDATES) {
+            Path config = skillRoot.resolve(candidate).normalize();
+            if (!config.startsWith(skillRoot) || !Files.isRegularFile(config)) {
+                continue;
+            }
+            try {
+                Map<String, Object> root = objectMapper.readValue(
+                        Files.readString(config, StandardCharsets.UTF_8),
+                        new TypeReference<>() {
+                        }
+                );
+                Object scriptsValue = root.get("scripts");
+                if (!(scriptsValue instanceof List<?> scriptsList)) {
+                    return Map.of();
+                }
+                Map<String, SkillScriptDeclaration> declarations = new LinkedHashMap<>();
+                for (Object item : scriptsList) {
+                    if (!(item instanceof Map<?, ?> raw)) {
+                        continue;
+                    }
+                    SkillScriptDeclaration declaration = toScriptDeclaration(raw);
+                    if (declaration == null || !StringUtils.hasText(declaration.path())) {
+                        continue;
+                    }
+                    declarations.put(normalizeRelativePath(declaration.path()), declaration);
+                }
+                log.info("Loaded skill script declarations: config={}, count={}", config, declarations.size());
+                return declarations;
+            } catch (Exception e) {
+                log.warn("Failed to load skill script declaration file: {}", config, e);
+                return Map.of();
+            }
+        }
+        return Map.of();
+    }
+
+    private SkillScriptDeclaration toScriptDeclaration(Map<?, ?> raw) {
+        String path = stringValue(raw.get("path"));
+        List<String> command = stringList(raw.get("command"));
+        return new SkillScriptDeclaration(
+                path,
+                stringValue(raw.get("toolName")),
+                stringValue(raw.get("description")),
+                StringUtils.hasText(stringValue(raw.get("runtime"))) ? stringValue(raw.get("runtime")) : "command",
+                command,
+                stringValue(raw.get("workingDirectory")),
+                stringList(raw.get("requiredArgs")),
+                stringValue(raw.get("argStyle")),
+                normalizeScriptExecutionMode(raw)
+        );
+    }
+
+    private String normalizeScriptExecutionMode(Map<?, ?> raw) {
+        String rawMode = firstText(
+                raw.get("mode"),
+                raw.get("executionMode"),
+                raw.get("exposure"),
+                raw.get("type")
+        );
+        Object cliOnly = raw.get("cliOnly");
+        if (cliOnly instanceof Boolean bool && bool) {
+            return "CLI_ONLY";
+        }
+        if (!StringUtils.hasText(rawMode)) {
+            return "DIRECT";
+        }
+        String normalized = rawMode.trim().toLowerCase().replace("-", "_");
+        return switch (normalized) {
+            case "cli", "cli_only", "command_only", "hidden_cli" -> "CLI_ONLY";
+            case "direct", "tool", "direct_tool" -> "DIRECT";
+            default -> "DIRECT";
+        };
+    }
+
+    private String firstText(Object... values) {
+        for (Object value : values) {
+            String text = stringValue(value);
+            if (StringUtils.hasText(text)) {
+                return text;
+            }
+        }
+        return "";
+    }
+
+    private String scriptExecutionMode(SkillScriptDeclaration declaration) {
+        return declaration == null || !StringUtils.hasText(declaration.executionMode())
+                ? "DIRECT"
+                : declaration.executionMode();
+    }
+
+    private List<String> stringList(Object value) {
+        if (value == null) {
+            return List.of();
+        }
+        if (value instanceof List<?> list) {
+            return list.stream()
+                    .map(this::stringValue)
+                    .filter(StringUtils::hasText)
+                    .toList();
+        }
+        String text = stringValue(value);
+        if (!StringUtils.hasText(text)) {
+            return List.of();
+        }
+        return splitCommandLine(text);
+    }
+
+    private List<String> splitCommandLine(String command) {
+        List<String> tokens = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean quoted = false;
+        char quote = 0;
+        for (int i = 0; i < command.length(); i++) {
+            char ch = command.charAt(i);
+            if ((ch == '"' || ch == '\'') && (!quoted || quote == ch)) {
+                quoted = !quoted;
+                quote = quoted ? ch : 0;
+                continue;
+            }
+            if (Character.isWhitespace(ch) && !quoted) {
+                if (!current.isEmpty()) {
+                    tokens.add(current.toString());
+                    current.setLength(0);
+                }
+                continue;
+            }
+            current.append(ch);
+        }
+        if (!current.isEmpty()) {
+            tokens.add(current.toString());
+        }
+        return tokens;
+    }
+
+    private String stringValue(Object value) {
+        return value == null ? "" : value.toString().trim();
+    }
+
+    private String normalizeRelativePath(String value) {
+        return value == null ? "" : value.replace("\\", "/").replaceAll("^/+", "");
+    }
+
+    private void registerSkillAssets(Path skillRoot, List<Path> assets, String skillId, String userId) throws Exception {
         for (Path asset : assets) {
             String assetId = UUID.randomUUID().toString();
             String filename = asset.getFileName().toString();
@@ -324,27 +603,6 @@ public class SkillServiceImpl implements SkillService {
                     .build();
             skillAssetMapper.insert(skillAsset);
             log.info("Skill asset registered: skillId={}, assetId={}, path={}", skillId, assetId, asset);
-        }
-    }
-
-    private List<Path> collectFilesInNamedDirectories(Path skillRoot, List<String> directoryNames) throws IOException {
-        try (var stream = Files.walk(skillRoot)) {
-            List<Path> dirs = stream
-                    .filter(Files::isDirectory)
-                    .filter(path -> {
-                        String name = path.getFileName() == null ? "" : path.getFileName().toString().toLowerCase();
-                        return directoryNames.contains(name);
-                    })
-                    .toList();
-            List<Path> files = new ArrayList<>();
-            for (Path dir : dirs) {
-                try (var fileStream = Files.walk(dir)) {
-                    fileStream.filter(Files::isRegularFile)
-                            .filter(path -> !isInsideRunsDirectory(skillRoot, path))
-                            .forEach(files::add);
-                }
-            }
-            return files.stream().distinct().toList();
         }
     }
 
@@ -443,16 +701,7 @@ public class SkillServiceImpl implements SkillService {
         return dot > 0 ? filename.substring(0, dot) : filename;
     }
 
-    private void collectKnowledgeDocuments(Path knowledgeDir, List<Path> docs) throws IOException {
-        try (var stream = Files.walk(knowledgeDir)) {
-            stream.filter(Files::isRegularFile)
-                    .filter(this::isSupportedKnowledgeDocument)
-                    .filter(path -> !docs.contains(path))
-                    .forEach(docs::add);
-        }
-    }
-
-    private boolean isSupportedKnowledgeDocument(Path path) {
+    private boolean isSupportedReferenceDocument(Path path) {
         String fileName = path.getFileName().toString().toLowerCase();
         return fileName.endsWith(".md") || fileName.endsWith(".markdown") || fileName.endsWith(".pdf");
     }
@@ -597,5 +846,21 @@ public class SkillServiceImpl implements SkillService {
             throw new BizException("User is not logged in");
         }
         return userId;
+    }
+
+    private record SkillPackageLayout(List<Path> scripts, List<Path> assets, List<Path> references) {
+    }
+
+    private record SkillScriptDeclaration(
+            String path,
+            String toolName,
+            String description,
+            String runtime,
+            List<String> command,
+            String workingDirectory,
+            List<String> requiredArgs,
+            String argStyle,
+            String executionMode
+    ) {
     }
 }

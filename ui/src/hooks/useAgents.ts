@@ -11,6 +11,7 @@ import {
 } from "../api/api.ts";
 
 const AGENTS_CHANGED_EVENT = "jchatmind:agents-changed";
+const CHAT_SESSIONS_CHANGED_EVENT = "jchatmind:chat-sessions-changed";
 
 export function useAgents() {
   const [agents, setAgents] = useState<AgentVO[]>([]);
@@ -54,6 +55,7 @@ export function useAgents() {
     await deleteAgent(agentId);
     await refreshAgents();
     window.dispatchEvent(new Event(AGENTS_CHANGED_EVENT));
+    window.dispatchEvent(new Event(CHAT_SESSIONS_CHANGED_EVENT));
   }
 
   async function updateAgentHandle(

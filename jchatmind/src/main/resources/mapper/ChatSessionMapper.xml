@@ -131,6 +131,14 @@
           AND a.user_id = CAST(#{userId} AS uuid)
     </delete>
 
+    <delete id="deleteByAgentIdAndUserId">
+        DELETE FROM chat_session cs
+        USING agent a
+        WHERE cs.agent_id = CAST(#{agentId} AS uuid)
+          AND a.id = cs.agent_id
+          AND a.user_id = CAST(#{userId} AS uuid)
+    </delete>
+
     <update id="updateById" parameterType="com.kama.jchatmind.model.entity.ChatSession">
         UPDATE chat_session
         <set>

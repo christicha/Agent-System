@@ -27,6 +27,8 @@ public class SkillScriptExecutionResult {
     @Builder
     public static class DownloadFile {
         private String filename;
+        private String artifactId;
+        private String relativePath;
         private String downloadUrl;
         private Long size;
     }

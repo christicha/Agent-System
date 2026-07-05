@@ -16,6 +16,10 @@ public interface SkillScriptMapper {
     List<SkillScript> selectBySkillIdAndUserId(@Param("skillId") String skillId,
                                                @Param("userId") String userId);
 
+    int updateMetadataByIdAndUserId(@Param("id") String id,
+                                    @Param("userId") String userId,
+                                    @Param("metadata") String metadata);
+
     int deleteBySkillIdAndUserId(@Param("skillId") String skillId,
                                  @Param("userId") String userId);
 }

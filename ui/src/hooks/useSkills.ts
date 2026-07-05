@@ -8,6 +8,7 @@ import {
 } from "../api/api.ts";
 
 const SKILLS_CHANGED_EVENT = "jchatmind:skills-changed";
+const AGENTS_CHANGED_EVENT = "jchatmind:agents-changed";
 
 export function useSkills() {
   const [skills, setSkills] = useState<SkillVO[]>([]);
@@ -56,6 +57,7 @@ export function useSkills() {
     await deleteSkill(skillId);
     await refreshSkills();
     window.dispatchEvent(new Event(SKILLS_CHANGED_EVENT));
+    window.dispatchEvent(new Event(AGENTS_CHANGED_EVENT));
     message.success("Skill 已删除");
   }
 

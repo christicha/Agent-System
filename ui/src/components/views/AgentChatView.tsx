@@ -9,6 +9,7 @@ import {
 } from "../../api/api.ts";
 import { SSE_BASE_URL } from "../../api/http.ts";
 import { useAgents } from "../../hooks/useAgents.ts";
+import { useChatSessions } from "../../hooks/useChatSessions.ts";
 import type { ChatMessageVO, SseMessage, SseMessageType } from "../../types";
 import AgentChatHistory from "./agentChatView/AgentChatHistory.tsx";
 import AgentChatInput from "./agentChatView/AgentChatInput.tsx";
@@ -26,6 +27,7 @@ const AgentChatView: React.FC = () => {
   const location = useLocation();
   const initState = (location.state || {}) as InitChatState;
   const { agents } = useAgents();
+  const { refreshChatSessions } = useChatSessions();
 
   const [loading, setLoading] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -128,11 +130,12 @@ const AgentChatView: React.FC = () => {
       } catch (error) {
         console.error("Failed to load chat session:", error);
         antdMessage.error("Failed to load chat session");
+        navigate("/chat", { replace: true });
       }
     }
 
     loadSession();
-  }, [chatSessionId]);
+  }, [chatSessionId, navigate]);
 
   const sendMessage = useCallback(
     async (rawMessage: string, explicitAgentId?: string) => {
@@ -157,6 +160,7 @@ const AgentChatView: React.FC = () => {
         });
         setGenerating(true);
         await refreshLatestMessages();
+        await refreshChatSessions();
       } catch (error) {
         console.error("Failed to send message:", error);
         antdMessage.error("发送消息失败，请检查后端日志或稍后重试");
@@ -164,7 +168,7 @@ const AgentChatView: React.FC = () => {
         setLoading(false);
       }
     },
-    [agentId, chatSessionId, refreshLatestMessages],
+    [agentId, chatSessionId, refreshChatSessions, refreshLatestMessages],
   );
 
   const cancelCurrentAnswer = useCallback(async () => {
@@ -181,6 +185,16 @@ const AgentChatView: React.FC = () => {
       antdMessage.error("中断失败，请稍后重试");
     }
   }, [chatSessionId, generating]);
+
+  useEffect(() => {
+    if (!chatSessionId || !agentId || agents.length === 0) {
+      return;
+    }
+    if (!agents.some((agent) => agent.id === agentId)) {
+      antdMessage.warning("当前会话关联的智能体已删除");
+      navigate("/chat", { replace: true });
+    }
+  }, [agentId, agents, chatSessionId, navigate]);
 
   useEffect(() => {
     if (!chatSessionId || !initState.init || !initState.initMessage) {
@@ -235,11 +249,15 @@ const AgentChatView: React.FC = () => {
           setDisplayAgentStatus(true);
           setAgentStatusText(message.payload.statusText ?? "Agent 执行失败");
           setAgentStatusType("AI_ERROR");
+          refreshLatestMessages();
+          refreshChatSessions();
         } else if (message.type === "AI_DONE") {
           setGenerating(false);
           setDisplayAgentStatus(false);
           setAgentStatusText("");
           setAgentStatusType(undefined);
+          refreshLatestMessages();
+          refreshChatSessions();
         }
       } catch (error) {
         console.error("Failed to parse SSE message:", error);
@@ -257,7 +275,7 @@ const AgentChatView: React.FC = () => {
     return () => {
       es.close();
     };
-  }, [addMessage, chatSessionId]);
+  }, [addMessage, chatSessionId, refreshChatSessions, refreshLatestMessages]);
 
   if (!chatSessionId) {
     return <EmptyAgentChatView agents={agents} loading={loading} initialAgentId={initState.agentId} />;

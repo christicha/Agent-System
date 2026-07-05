@@ -28,6 +28,8 @@ public interface AgentMapper {
 
     int deleteByIdAndUserId(@Param("id") String id, @Param("userId") String userId);
 
+    int removeSkillFromAgents(@Param("skillId") String skillId, @Param("userId") String userId);
+
     int updateById(Agent agent);
 
     int updateByIdAndUserId(@Param("agent") Agent agent, @Param("userId") String userId);

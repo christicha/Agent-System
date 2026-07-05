@@ -137,6 +137,22 @@
           AND user_id = CAST(#{userId} AS uuid)
     </delete>
 
+    <update id="removeSkillFromAgents">
+        UPDATE agent
+        SET allowed_skills = (
+                SELECT COALESCE(jsonb_agg(skill_id), '[]'::jsonb)
+                FROM jsonb_array_elements_text(COALESCE(allowed_skills, '[]'::jsonb)) AS skill_ids(skill_id)
+                WHERE skill_id != #{skillId}
+            ),
+            updated_at = NOW()
+        WHERE user_id = CAST(#{userId} AS uuid)
+          AND EXISTS (
+              SELECT 1
+              FROM jsonb_array_elements_text(COALESCE(allowed_skills, '[]'::jsonb)) AS existing_skill_ids(skill_id)
+              WHERE skill_id = #{skillId}
+          )
+    </update>
+
     <update id="updateById" parameterType="com.kama.jchatmind.model.entity.Agent">
         UPDATE agent
         <set>
