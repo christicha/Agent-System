@@ -4,11 +4,14 @@ import com.kama.jchatmind.model.response.CreateSkillResponse;
 import com.kama.jchatmind.model.response.GetSkillsResponse;
 import com.kama.jchatmind.model.common.ApiResponse;
 import com.kama.jchatmind.model.entity.SkillAsset;
+import com.kama.jchatmind.exception.BizException;
 import com.kama.jchatmind.service.SkillService;
 import com.kama.jchatmind.service.SkillScriptRuntimeService;
 import lombok.AllArgsConstructor;
 import org.springframework.core.io.Resource;
+import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -18,6 +21,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.nio.charset.StandardCharsets;
 
 @RestController
 @RequestMapping("/api")
@@ -56,20 +62,29 @@ public class SkillController {
     public ResponseEntity<Resource> downloadScriptOutput(@PathVariable String skillId,
                                                          @PathVariable String runId,
                                                          @PathVariable String filename) {
-        Resource resource = skillScriptRuntimeService.loadScriptOutput(skillId, runId, filename);
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
-                .body(resource);
+        return scriptOutputResponse(skillId, runId, filename);
     }
 
     @GetMapping("/skills/{skillId}/script-runs/{runId}/download")
     public ResponseEntity<Resource> downloadScriptOutputByPath(@PathVariable String skillId,
                                                                @PathVariable String runId,
                                                                @RequestParam("path") String path) {
-        Resource resource = skillScriptRuntimeService.loadScriptOutput(skillId, runId, path);
+        return scriptOutputResponse(skillId, runId, path);
+    }
+
+    private ResponseEntity<Resource> scriptOutputResponse(String skillId, String runId, String path) {
+        Resource resource;
+        try {
+            resource = skillScriptRuntimeService.loadScriptOutput(skillId, runId, path);
+        } catch (BizException e) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, e.getMessage(), e);
+        }
         String filename = path.contains("/") ? path.substring(path.lastIndexOf('/') + 1) : path;
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename(filename, StandardCharsets.UTF_8)
+                        .build()
+                        .toString())
                 .body(resource);
     }
 }

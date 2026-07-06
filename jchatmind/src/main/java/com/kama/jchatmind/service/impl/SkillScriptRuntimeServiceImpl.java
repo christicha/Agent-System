@@ -6,6 +6,7 @@ import com.kama.jchatmind.agent.tools.ToolResult;
 import com.kama.jchatmind.auth.CurrentUser;
 import com.kama.jchatmind.exception.BizException;
 import com.kama.jchatmind.mapper.SkillAssetMapper;
+import com.kama.jchatmind.mapper.SkillMapper;
 import com.kama.jchatmind.mapper.SkillScriptMapper;
 import com.kama.jchatmind.model.dto.SkillScriptExecutionResult;
 import com.kama.jchatmind.model.entity.Skill;
@@ -116,6 +117,7 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
 
     private final SkillScriptMapper skillScriptMapper;
     private final SkillAssetMapper skillAssetMapper;
+    private final SkillMapper skillMapper;
     private final CurrentUser currentUser;
     private final ObjectMapper objectMapper;
 
@@ -292,12 +294,11 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
     @Override
     public Resource loadScriptOutput(String skillId, String runId, String filename) {
         String userId = requireCurrentUserId();
-        List<SkillScript> scripts = skillScriptMapper.selectBySkillIdAndUserId(skillId, userId);
-        if (scripts.isEmpty()) {
-            throw new BizException("Skill does not exist or has no accessible scripts: " + skillId);
+        Skill skill = skillMapper.selectByIdAndUserId(skillId, userId);
+        if (skill == null || !StringUtils.hasText(skill.getRootPath())) {
+            throw new BizException("Skill does not exist or is not accessible: " + skillId);
         }
-        Path scriptPath = Path.of(scripts.get(0).getScriptPath()).toAbsolutePath().normalize();
-        Path skillRoot = findSkillRoot(scriptPath);
+        Path skillRoot = Path.of(skill.getRootPath()).toAbsolutePath().normalize();
         Path output = skillRoot.resolve("runs").resolve(runId).resolve(filename).toAbsolutePath().normalize();
         Path runsRoot = skillRoot.resolve("runs").toAbsolutePath().normalize();
         if (!output.startsWith(runsRoot) || !Files.isRegularFile(output)) {
@@ -414,6 +415,7 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                     scriptWorkingDir,
                     scriptPath,
                     outputDir,
+                    runtimeConfig,
                     assets,
                     nullToEmpty(args)
             );
@@ -518,6 +520,7 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                     safeCommand,
                     argStyle,
                     StringUtils.hasText(stringValue(args.get("argStyle"))),
+                    null,
                     null
             );
             if (attempt.timedOut()) {
@@ -569,7 +572,8 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                 baseCommandSupplier.get(),
                 detectedStyle,
                 runtimeConfig.argStyleConfigured(),
-                runtimeConfig.requiredArgs()
+                runtimeConfig.requiredArgs(),
+                scriptPath
         );
     }
 
@@ -581,7 +585,8 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                                                          List<String> baseCommand,
                                                          String firstArgStyle,
                                                          boolean metadataConfigured,
-                                                         List<String> positionalOrder) throws Exception {
+                                                         List<String> positionalOrder,
+                                                         Path scriptPath) throws Exception {
         List<String> styles = orderedArgStyles(firstArgStyle, metadataConfigured);
         ExecutionAttempt lastAttempt = null;
         for (String style : styles) {
@@ -598,6 +603,24 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
             lastAttempt = attempt;
             if (attempt.timedOut() || attempt.exitCode() == 0) {
                 return attempt;
+            }
+            if (looksLikeDirectoryOutputFailure(attempt.stderr(), attempt.stdout(), args)) {
+                Map<String, Object> fileOutputArgs = new LinkedHashMap<>(args);
+                fileOutputArgs.put("output", outputDir.resolve(defaultFallbackOutputFilename(scriptPath)).toString());
+                ExecutionAttempt retry = executeOnce(
+                        skillRoot,
+                        workingDirectory,
+                        outputDir,
+                        fileOutputArgs,
+                        assets,
+                        baseCommand,
+                        style,
+                        positionalOrder == null ? List.of() : positionalOrder
+                );
+                lastAttempt = retry;
+                if (retry.timedOut() || retry.exitCode() == 0) {
+                    return retry;
+                }
             }
             if (metadataConfigured && !looksLikeArgStyleFailure(attempt.stderr(), attempt.stdout())) {
                 return attempt;
@@ -809,12 +832,13 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                                                     Path scriptWorkingDir,
                                                     Path scriptPath,
                                                     Path outputDir,
+                                                    ScriptRuntimeConfig runtimeConfig,
                                                     List<SkillAsset> assets,
                                                     Map<String, Object> args)
             throws IOException {
         Map<String, Object> normalized = resolveArtifactArgs(skillId, skillRoot, scriptWorkingDir, assets, args);
-        if (scriptDeclaresOutputOption(scriptPath) && !normalized.containsKey("output")) {
-            normalized.put("output", outputDir.resolve(defaultOutputFilename(scriptPath)).toString());
+        if (scriptDeclaresOutputOption(scriptPath)) {
+            normalized.put("output", normalizeOutputArgument(normalized.get("output"), outputDir));
         }
         String jsonFileOption = detectJsonFileOptionName(scriptPath);
         if (StringUtils.hasText(jsonFileOption) && !normalized.containsKey(jsonFileOption)) {
@@ -824,6 +848,29 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
             normalized.put("input", extractJsonPayload(normalized));
         }
         return normalized;
+    }
+
+    private String normalizeOutputArgument(Object requestedOutput, Path outputDir) {
+        String output = stringValue(requestedOutput);
+        if (!StringUtils.hasText(output)) {
+            return outputDir.toString();
+        }
+        Path outputPath = Path.of(output);
+        if (outputPath.isAbsolute()) {
+            outputPath = outputPath.getFileName() == null
+                    ? outputDir
+                    : outputDir.resolve(outputPath.getFileName().toString());
+        } else {
+            outputPath = outputDir.resolve(outputPath).normalize();
+        }
+        Path normalizedOutputDir = outputDir.toAbsolutePath().normalize();
+        Path normalizedOutput = outputPath.toAbsolutePath().normalize();
+        if (!normalizedOutput.startsWith(normalizedOutputDir)) {
+            normalizedOutput = normalizedOutputDir.resolve(safeFilenamePart(outputPath.getFileName() == null
+                    ? "output"
+                    : outputPath.getFileName().toString()));
+        }
+        return normalizedOutput.toString();
     }
 
     private boolean scriptDeclaresOutputOption(Path scriptPath) throws IOException {
@@ -879,20 +926,6 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
         payloadMap.entrySet().removeIf(entry -> normalizeArgKey(entry.getKey()).startsWith("_")
                 || isReservedCliArgKey(normalizeArgKey(entry.getKey())));
         return payloadMap;
-    }
-
-    private String defaultOutputFilename(Path scriptPath) {
-        String filename = scriptPath.getFileName().toString().toLowerCase();
-        if (filename.contains("html")) {
-            return "skill_output.html";
-        }
-        if (filename.contains("csv")) {
-            return "skill_output.csv";
-        }
-        if (filename.contains("xlsx") || filename.contains("excel")) {
-            return "skill_output.xlsx";
-        }
-        return "skill_output.json";
     }
 
     private Map<String, Object> resolveArtifactArgs(String currentSkillId,
@@ -1042,11 +1075,35 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
             return "";
         }
         String rest = downloadUrl.substring(skillStart + marker.length());
+        int queryStart = rest.indexOf('?');
+        String pathPart = queryStart >= 0 ? rest.substring(0, queryStart) : rest;
+        String query = queryStart >= 0 ? rest.substring(queryStart + 1) : "";
+        String[] downloadParts = pathPart.split("/", 4);
+        if (downloadParts.length == 4
+                && "script-runs".equals(downloadParts[1])
+                && "download".equals(downloadParts[3])) {
+            String relativeFile = queryParam(query, "path");
+            return resolveRunArtifact(currentSkillId, skillRoot, downloadParts[0], downloadParts[2], relativeFile);
+        }
         String[] parts = rest.split("/", 5);
         if (parts.length < 5 || !"script-runs".equals(parts[1]) || !"files".equals(parts[3])) {
             return "";
         }
-        return resolveRunArtifact(currentSkillId, skillRoot, parts[0], parts[2], parts[4]);
+        return resolveRunArtifact(currentSkillId, skillRoot, parts[0], parts[2], urlDecode(parts[4]));
+    }
+
+    private String queryParam(String query, String name) {
+        if (!StringUtils.hasText(query) || !StringUtils.hasText(name)) {
+            return "";
+        }
+        for (String pair : query.split("&")) {
+            int equals = pair.indexOf('=');
+            String key = equals >= 0 ? pair.substring(0, equals) : pair;
+            if (name.equals(urlDecode(key))) {
+                return equals >= 0 ? urlDecode(pair.substring(equals + 1)) : "";
+            }
+        }
+        return "";
     }
 
     private String resolveRunArtifact(String currentSkillId,
@@ -1079,6 +1136,7 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                 If it creates files in SKILL_OUTPUT_DIR, download URLs and internal artifactId values will be returned.
                 Tool result protocol: check result.outputMode. DIRECT_OUTPUT means answer directly from stdout. DOWNLOAD_OUTPUT means summarize stdout and provide returned downloadUrl values.
                 For script chaining, pass the previous file's artifactId or relativePath as the next script's input argument; do not pass downloadUrl as a file path.
+                If the script accepts output and no output is provided, the backend passes the run output directory. If SKILL.md explicitly requires an output filename, provide that filename and the backend will place it under the run directory. Always use returned downloads as the source of truth.
                 For static templates/assets, pass asset://assetId or the listed relativePath as the script argument; the backend resolves it to a local file path.
                 Static assets are listed once in Activated skill runtime resources. Use find_skill_asset when exact asset content is needed.
                 """.formatted(
@@ -1103,19 +1161,6 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                 Example: {"skillId":"...","command":["python","-m","my_pkg.cli"],"args":{"year":2000,"gender":"male"}}
                 Example: {"skillId":"...","command":["your-cli","subcommand"],"workingDirectory":"scripts","argStyle":"equals","args":{"year":2000}}
                 """.formatted(skills);
-    }
-
-    private String formatAssetsForToolDescription(List<SkillAsset> assets) {
-        if (assets == null || assets.isEmpty()) {
-            return "[]";
-        }
-        return distinctAssets(assets).stream()
-                .map(asset -> "%s(relativePath=%s, argumentValue=asset://%s)".formatted(
-                        asset.getFilename(),
-                        asset.getRelativePath(),
-                        asset.getId()
-                ))
-                .collect(Collectors.joining(", "));
     }
 
     private List<SkillAsset> distinctAssets(List<SkillAsset> assets) {
@@ -1423,6 +1468,13 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
         return java.net.URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
+    private String urlDecode(String value) {
+        if (value == null) {
+            return "";
+        }
+        return java.net.URLDecoder.decode(value, StandardCharsets.UTF_8);
+    }
+
     private CompletableFuture<String> readAsync(InputStream inputStream) {
         return CompletableFuture.supplyAsync(() -> {
             try (inputStream; ByteArrayOutputStream output = new ByteArrayOutputStream()) {
@@ -1560,6 +1612,34 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                 || text.contains("unrecognized argument")
                 || text.contains("invalid option")
                 || text.contains("usage:");
+    }
+
+    private boolean looksLikeDirectoryOutputFailure(String stderr, String stdout, Map<String, Object> args) {
+        Object output = args == null ? null : args.get("output");
+        if (output == null || !StringUtils.hasText(output.toString())) {
+            return false;
+        }
+        String text = ((stderr == null ? "" : stderr) + "\n" + (stdout == null ? "" : stdout)).toLowerCase();
+        return text.contains("eisdir")
+                || text.contains("is a directory")
+                || text.contains("illegal operation on a directory")
+                || text.contains("permission denied")
+                || text.contains("access is denied");
+    }
+
+    private String defaultFallbackOutputFilename(Path scriptPath) {
+        String base = scriptPath == null || scriptPath.getFileName() == null
+                ? "output"
+                : stripExtensionLocal(scriptPath.getFileName().toString());
+        return safeFilenamePart(base) + ".json";
+    }
+
+    private String stripExtensionLocal(String filename) {
+        if (!StringUtils.hasText(filename)) {
+            return "output";
+        }
+        int dot = filename.lastIndexOf('.');
+        return dot > 0 ? filename.substring(0, dot) : filename;
     }
 
     private void persistSuccessfulArgStyle(SkillScript script, ScriptRuntimeConfig runtimeConfig, String argStyle) {

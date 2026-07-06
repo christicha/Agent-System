@@ -12,7 +12,7 @@ import {
   RightOutlined,
 } from "@ant-design/icons";
 import type { ChatMessageVO, SseMessageType, ToolCall, ToolResponse } from "../../../types";
-import { BASE_URL, getAuthHeaders } from "../../../api/http";
+import { getAuthHeaders } from "../../../api/http";
 
 interface AgentChatHistoryProps {
   messages: ChatMessageVO[];
@@ -130,7 +130,13 @@ const AgentChatHistory: React.FC<AgentChatHistoryProps> = ({
   const loadMoreInFlightRef = useRef(false);
 
   const toApiDownloadUrl = useCallback((url: string) => {
-    const apiBase = BASE_URL.replace(/\/$/, "");
+    const sameOriginApiBase = `${window.location.origin}/api`;
+    const toSameOriginSkillUrl = (pathname: string, search = "") => {
+      const apiPath = pathname.startsWith("/api/")
+        ? pathname.substring("/api".length)
+        : pathname;
+      return `${sameOriginApiBase}${apiPath}${search}`;
+    };
     if (url.startsWith("artifact://")) {
       const payload = url.substring("artifact://".length);
       const firstSlash = payload.indexOf("/");
@@ -141,13 +147,23 @@ const AgentChatHistory: React.FC<AgentChatHistoryProps> = ({
       const skillId = payload.substring(0, firstSlash);
       const runId = payload.substring(firstSlash + 1, secondSlash);
       const relativeFile = payload.substring(secondSlash + 1);
-      return `${apiBase}/skills/${skillId}/script-runs/${runId}/download?path=${encodeURIComponent(relativeFile)}`;
+      return `${sameOriginApiBase}/skills/${skillId}/script-runs/${runId}/download?path=${encodeURIComponent(relativeFile)}`;
+    }
+    if (/^https?:\/\//i.test(url)) {
+      try {
+        const parsed = new URL(url);
+        if (parsed.pathname.startsWith("/api/skills/")) {
+          return toSameOriginSkillUrl(parsed.pathname, parsed.search);
+        }
+      } catch {
+        return url;
+      }
     }
     if (url.startsWith("/api/")) {
-      return `${apiBase}${url.substring("/api".length)}`;
+      return toSameOriginSkillUrl(url);
     }
     if (url.startsWith("/skills/")) {
-      return `${apiBase}${url}`;
+      return toSameOriginSkillUrl(url);
     }
     return url;
   }, []);
@@ -164,9 +180,9 @@ const AgentChatHistory: React.FC<AgentChatHistoryProps> = ({
     }
     const blob = await response.blob();
     const disposition = response.headers.get("content-disposition") || "";
-    const filenameMatch = disposition.match(/filename="?([^"]+)"?/i);
-    const fallbackName = decodeURIComponent(normalizedUrl.split("/").pop() || "download");
-    const filename = filenameMatch?.[1] || fallbackName;
+    const filename = filenameFromDisposition(disposition)
+      || filenameFromDownloadUrl(normalizedUrl)
+      || "download";
     const objectUrl = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = objectUrl;
@@ -176,6 +192,46 @@ const AgentChatHistory: React.FC<AgentChatHistoryProps> = ({
     anchor.remove();
     URL.revokeObjectURL(objectUrl);
   }, [toApiDownloadUrl]);
+
+  const filenameFromDisposition = (disposition: string) => {
+    const starMatch = disposition.match(/filename\*=([^;]+)/i);
+    if (starMatch?.[1]) {
+      const value = starMatch[1].trim().replace(/^"|"$/g, "");
+      const encoded = value.includes("''") ? value.substring(value.indexOf("''") + 2) : value;
+      try {
+        return decodeURIComponent(encoded);
+      } catch {
+        return encoded;
+      }
+    }
+    const normalMatch = disposition.match(/(?:^|;\s*)filename=([^;]+)/i);
+    if (!normalMatch?.[1]) {
+      return "";
+    }
+    const value = normalMatch[1].trim().replace(/^"|"$/g, "");
+    const mimeMatch = value.match(/^=\?UTF-8\?[BQ]\?(.+)\?=$/i);
+    if (mimeMatch?.[1]) {
+      try {
+        return decodeURIComponent(mimeMatch[1].replace(/_/g, "%20").replace(/=([0-9A-F]{2})/gi, "%$1"));
+      } catch {
+        return value;
+      }
+    }
+    return value;
+  };
+
+  const filenameFromDownloadUrl = (url: string) => {
+    try {
+      const parsed = new URL(url, window.location.origin);
+      const path = parsed.searchParams.get("path");
+      if (path) {
+        return decodeURIComponent(path.split("/").pop() || "download");
+      }
+      return decodeURIComponent(parsed.pathname.split("/").pop() || "download");
+    } catch {
+      return "download";
+    }
+  };
 
   const handleContentClick = useCallback(
     async (event: React.MouseEvent<HTMLDivElement>) => {
