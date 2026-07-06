@@ -62,7 +62,7 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
 
     private static final int MAX_TOOL_NAME_LENGTH = 64;
     private static final List<String> SUPPORTED_ARG_STYLES = List.of(
-            "separate", "equals", "positional", "stdinJson", "jsonFile"
+            "separate", "equals", "positional", "stdinJson"
     );
 
     private static final List<String> GENERATED_FILE_EXCLUDED_DIRS = List.of(
@@ -98,7 +98,7 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                 },
                 "workingDirectory": {"type": "string", "description": "Optional path relative to the skill root."},
                 "args": {"type": "object", "description": "Optional JSON args expanded to CLI options."},
-                "argStyle": {"type": "string", "enum": ["separate", "equals", "positional", "stdinJson", "jsonFile"], "description": "separate means --key value; equals means --key=value; jsonFile writes JSON to a file and passes it by the script's detected file-argument convention."}
+                "argStyle": {"type": "string", "enum": ["separate", "equals", "positional", "stdinJson"], "description": "separate means --key value; equals means --key=value; positional means positional values; stdinJson means JSON via stdin. Complex JSON values are automatically materialized to JSON files before command construction."}
               },
               "required": ["skillId", "command"]
             }
@@ -816,10 +816,12 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
         if (scriptDeclaresOutputOption(scriptPath) && !normalized.containsKey("output")) {
             normalized.put("output", outputDir.resolve(defaultOutputFilename(scriptPath)).toString());
         }
+        String jsonFileOption = detectJsonFileOptionName(scriptPath);
+        if (StringUtils.hasText(jsonFileOption) && !normalized.containsKey(jsonFileOption)) {
+            normalized.put(jsonFileOption, extractJsonPayload(normalized));
+        }
         if (scriptDeclaresInputPositional(scriptPath) && !normalized.containsKey("input")) {
-            normalized.put("input", extractPayloadForInputJsonFile(normalized));
-            normalized.put("_jsonFileMode", "positional");
-            normalized.put("_jsonFilePayloadKey", "input");
+            normalized.put("input", extractJsonPayload(normalized));
         }
         return normalized;
     }
@@ -842,7 +844,29 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                 || content.matches("(?s).*Usage:.*\\sinput\\s.*");
     }
 
-    private Object extractPayloadForInputJsonFile(Map<String, Object> args) {
+    private String detectJsonFileOptionName(Path scriptPath) throws IOException {
+        if (!Files.isRegularFile(scriptPath) || Files.size(scriptPath) > 1024 * 1024) {
+            return "";
+        }
+        return detectJsonFileOptionName(Files.readString(scriptPath, StandardCharsets.UTF_8));
+    }
+
+    private String detectJsonFileOptionName(String text) {
+        if (!StringUtils.hasText(text)) {
+            return "";
+        }
+        List<String> candidates = List.of("config", "input", "data", "json", "resume-json", "resume_json");
+        String lower = text.toLowerCase();
+        for (String candidate : candidates) {
+            String option = "--" + candidate.replace("_", "-");
+            if (lower.contains(option) && lower.contains(".json")) {
+                return normalizeArgKey(candidate);
+            }
+        }
+        return "";
+    }
+
+    private Object extractJsonPayload(Map<String, Object> args) {
         if (args == null || args.isEmpty()) {
             return Map.of();
         }
@@ -852,6 +876,8 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
         }
         Map<String, Object> payloadMap = new LinkedHashMap<>(args);
         payloadMap.remove("output");
+        payloadMap.entrySet().removeIf(entry -> normalizeArgKey(entry.getKey()).startsWith("_")
+                || isReservedCliArgKey(normalizeArgKey(entry.getKey())));
         return payloadMap;
     }
 
@@ -1049,7 +1075,7 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                 Use only when the current user request matches this active skill.
                 Description: %s
                 Input: a JSON object containing all arguments required by the script.
-                The script receives JSON in SKILL_ARGS_JSON. Depending on argStyle, JSON fields can be expanded as --key value, --key=value, positional values, stdin JSON, or a generated JSON file passed by the script's file-argument convention.
+                The script receives JSON in SKILL_ARGS_JSON. Depending on argStyle, JSON fields can be expanded as --key value, --key=value, positional values, or stdin JSON. Complex JSON argument values are automatically materialized to files and passed as that argument's value.
                 If it creates files in SKILL_OUTPUT_DIR, download URLs and internal artifactId values will be returned.
                 Tool result protocol: check result.outputMode. DIRECT_OUTPUT means answer directly from stdout. DOWNLOAD_OUTPUT means summarize stdout and provide returned downloadUrl values.
                 For script chaining, pass the previous file's artifactId or relativePath as the next script's input argument; do not pass downloadUrl as a file path.
@@ -1072,7 +1098,7 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                 Use this when a skill's capability must be invoked through a CLI entrypoint, regardless of language.
                 Safety rules: command must be an array of tokens, not a shell string; do not use pipes, redirects, bash -c, cmd /c, or powershell -Command.
                 Paths and workingDirectory must stay inside the selected active skill root.
-                Pass command arguments in args. Supported argStyle values: separate (--key value), equals (--key=value), positional (value order), stdinJson (JSON via stdin), jsonFile (generated JSON file passed as --config file, --input file, or positional file based on script convention).
+                Pass command arguments in args. Supported argStyle values: separate (--key value), equals (--key=value), positional (value order), stdinJson (JSON via stdin). Complex JSON values are materialized to JSON files before they are inserted into the selected CLI style.
                 Active skills: %s
                 Example: {"skillId":"...","command":["python","-m","my_pkg.cli"],"args":{"year":2000,"gender":"male"}}
                 Example: {"skillId":"...","command":["your-cli","subcommand"],"workingDirectory":"scripts","argStyle":"equals","args":{"year":2000}}
@@ -1467,13 +1493,10 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                 || lower.contains("add_argument(\"input\"")
                 || lower.matches("(?s).*usage:.*\\sinput\\s.*"))
                 && (lower.contains("-o") || lower.contains("--output") || lower.contains("output"))) {
-            return "jsonFile";
+            return "positional";
         }
         if (lower.contains("process.stdin") || lower.contains("sys.stdin") || lower.contains("stdin")) {
             return "stdinJson";
-        }
-        if (lower.contains("--config") && lower.contains(".json")) {
-            return "jsonFile";
         }
         if (text.matches("(?s).*--[a-zA-Z][a-zA-Z0-9_-]*=\\S+.*")) {
             return "equals";
@@ -1703,15 +1726,13 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
         if ("stdinJson".equals(style)) {
             return List.of();
         }
-        if ("jsonFile".equals(style)) {
-            return toJsonFileArgs(args, outputDir);
-        }
         if ("positional".equals(style)) {
-            return toPositionalArgs(args, positionalOrder);
+            return toPositionalArgs(materializeComplexArgValues(args, outputDir), positionalOrder);
         }
+        Map<String, Object> cliReadyArgs = materializeComplexArgValues(args, outputDir);
         List<String> cliArgs = new ArrayList<>();
         boolean equalsStyle = "equals".equalsIgnoreCase(style);
-        for (Map.Entry<String, Object> entry : args.entrySet()) {
+        for (Map.Entry<String, Object> entry : cliReadyArgs.entrySet()) {
             String key = normalizeArgKey(entry.getKey());
             Object value = entry.getValue();
             if (!StringUtils.hasText(key) || key.startsWith("_") || isReservedCliArgKey(key) || value == null) {
@@ -1739,84 +1760,48 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
         return cliArgs;
     }
 
-    private List<String> toJsonFileArgs(Map<String, Object> args, Path outputDir) {
-        if (outputDir == null) {
-            return List.of();
-        }
-        try {
-            Files.createDirectories(outputDir);
-            Path argsFile = outputDir.resolve("skill_input.json").toAbsolutePath().normalize();
-            Object payload = jsonFilePayload(args);
-            if (payload instanceof String text && looksLikePathToken(text)) {
-                argsFile = Path.of(text).toAbsolutePath().normalize();
-            } else {
-                Files.writeString(argsFile, objectMapper.writeValueAsString(payload), StandardCharsets.UTF_8);
-            }
-            String mode = normalizeJsonFileMode(stringValue(firstPresent(args, "_jsonFileMode", "jsonFileMode")));
-            String option = normalizeJsonFileOption(stringValue(firstPresent(args, "_jsonFileOption", "jsonFileOption")));
-            Object output = firstPresent(args, "output");
-            List<String> result = new ArrayList<>();
-            switch (mode) {
-                case "positional" -> result.add(argsFile.toString());
-                case "equals" -> result.add(option + "=" + argsFile);
-                default -> {
-                    result.add(option);
-                    result.add(argsFile.toString());
-                }
-            }
-            if (output != null && StringUtils.hasText(output.toString())) {
-                result.add("-o");
-                result.add(output.toString());
-            }
-            return result;
-        } catch (Exception e) {
-            log.warn("Failed to write skill jsonFile args", e);
-            return List.of();
-        }
-    }
-
-    private Object jsonFilePayload(Map<String, Object> args) {
+    private Map<String, Object> materializeComplexArgValues(Map<String, Object> args, Path outputDir) {
         if (args == null || args.isEmpty()) {
             return Map.of();
         }
-        Object payloadKey = firstPresent(args, "_jsonFilePayloadKey", "jsonFilePayloadKey");
-        if (payloadKey != null && StringUtils.hasText(payloadKey.toString())) {
-            Object payload = firstPresent(args, payloadKey.toString());
-            if (payload != null) {
-                return payload;
-            }
-        }
-        Object payload = firstPresent(args, "input", "data", "json", "payload", "content", "resume", "resumeData");
-        if (payload != null) {
-            return payload;
-        }
-        Map<String, Object> payloadMap = new LinkedHashMap<>(args);
-        payloadMap.entrySet().removeIf(entry -> {
+        Map<String, Object> result = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : args.entrySet()) {
             String key = normalizeArgKey(entry.getKey());
-            return key.startsWith("_")
-                    || isReservedCliArgKey(key)
-                    || "output".equals(key);
-        });
-        return payloadMap;
-    }
-
-    private String normalizeJsonFileMode(String mode) {
-        String normalized = mode == null ? "" : mode.trim().replace("-", "").replace("_", "").toLowerCase();
-        return switch (normalized) {
-            case "positional", "position", "input", "arg" -> "positional";
-            case "equals", "equal" -> "equals";
-            default -> "option";
-        };
-    }
-
-    private String normalizeJsonFileOption(String option) {
-        if (!StringUtils.hasText(option)) {
-            return "--config";
+            Object value = entry.getValue();
+            if (!StringUtils.hasText(key)) {
+                continue;
+            }
+            result.put(key, materializeComplexArgValue(key, value, outputDir));
         }
-        String normalized = normalizeArgKey(option);
-        return "--" + normalized.replaceAll("([a-z])([A-Z])", "$1-$2")
+        return result;
+    }
+
+    private Object materializeComplexArgValue(String key, Object value, Path outputDir) {
+        if (outputDir == null || value == null) {
+            return value;
+        }
+        if (!(value instanceof Map<?, ?>) && !(value instanceof List<?>)) {
+            return value;
+        }
+        try {
+            Files.createDirectories(outputDir);
+            String filename = "skill_arg_" + safeFilenamePart(key) + ".json";
+            Path argFile = outputDir.resolve(filename).toAbsolutePath().normalize();
+            Files.writeString(argFile, objectMapper.writeValueAsString(value), StandardCharsets.UTF_8);
+            return argFile.toString();
+        } catch (Exception e) {
+            log.warn("Failed to materialize JSON argument value: key={}", key, e);
+            return value;
+        }
+    }
+
+    private String safeFilenamePart(String key) {
+        String normalized = normalizeArgKey(key)
+                .replaceAll("([a-z])([A-Z])", "$1-$2")
                 .replace("_", "-")
-                .toLowerCase();
+                .replaceAll("[^a-zA-Z0-9._-]+", "-")
+                .replaceAll("^-+|-+$", "");
+        return StringUtils.hasText(normalized) ? normalized : "value";
     }
 
     private List<String> toPositionalArgs(Map<String, Object> args, List<String> positionalOrder) {
@@ -1827,8 +1812,16 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                     values.add(args.get(key));
                 }
             }
+        } else if (args.containsKey("input")) {
+            values.add(args.get("input"));
         } else {
-            values.addAll(args.values());
+            for (Map.Entry<String, Object> entry : args.entrySet()) {
+                String key = normalizeArgKey(entry.getKey());
+                if (!StringUtils.hasText(key) || key.startsWith("_") || isReservedCliArgKey(key) || "output".equals(key)) {
+                    continue;
+                }
+                values.add(entry.getValue());
+            }
         }
         List<String> result = new ArrayList<>();
         for (Object value : values) {
@@ -1841,6 +1834,11 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
             } else if (value != null) {
                 result.add(value.toString());
             }
+        }
+        Object output = firstPresent(args, "output");
+        if (output != null && StringUtils.hasText(output.toString())) {
+            result.add("-o");
+            result.add(output.toString());
         }
         return result;
     }
@@ -1875,7 +1873,7 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
             case "equals", "equal" -> "equals";
             case "positional", "position" -> "positional";
             case "stdinjson", "stdin", "jsonstdin" -> "stdinJson";
-            case "jsonfile", "filejson", "configfile", "inputjsonfile", "inputfile", "jsoninputfile", "positionaljsonfile" -> "jsonFile";
+            case "jsonfile", "filejson", "configfile", "inputjsonfile", "inputfile", "jsoninputfile", "positionaljsonfile" -> "separate";
             default -> "separate";
         };
     }
@@ -1885,10 +1883,7 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                 || "command".equals(key)
                 || "workingDirectory".equals(key)
                 || "argStyle".equals(key)
-                || "args".equals(key)
-                || "jsonFileMode".equals(key)
-                || "jsonFileOption".equals(key)
-                || "jsonFilePayloadKey".equals(key);
+                || "args".equals(key);
     }
 
     private void addOptionValue(List<String> cliArgs, String option, String value, boolean equalsStyle) {
