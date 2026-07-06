@@ -108,11 +108,15 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
             throw new BizException("Agent does not match session or is not accessible: " + request.getAgentId());
         }
         String turnId = UUID.randomUUID().toString();
+        if (!agentRunControlService.tryStartTurn(request.getSessionId(), turnId)) {
+            throw new BizException("Current session is still running. Please wait for completion or cancel the current answer.");
+        }
         ChatMessageDTO userMessage = chatMessageConverter.toDTO(request);
         userMessage.setTurnId(turnId);
         userMessage.setMessageType(ChatMessageDTO.MessageType.USER_INPUT);
         userMessage.setIncludeInContext(true);
         agentRunControlService.clearCancel(request.getSessionId());
+        try {
         ChatMessage chatMessage = doCreateChatMessage(userMessage);
         // 发布聊天通知事件
         publisher.publishEvent(new ChatEvent(
@@ -126,6 +130,10 @@ public class ChatMessageFacadeServiceImpl implements ChatMessageFacadeService {
         return CreateChatMessageResponse.builder()
                 .chatMessageId(chatMessage.getId())
                 .build();
+        } catch (RuntimeException e) {
+            agentRunControlService.finishTurn(request.getSessionId(), turnId);
+            throw e;
+        }
     }
 
     @Override

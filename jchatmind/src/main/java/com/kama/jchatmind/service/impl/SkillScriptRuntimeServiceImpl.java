@@ -46,6 +46,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -81,6 +82,7 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
             """;
 
     private static final String SKILL_CLI_TOOL_NAME = "execute_skill_cli";
+    private static final String FIND_SKILL_ASSET_TOOL_NAME = "find_skill_asset";
     private static final String SKILL_CLI_INPUT_SCHEMA = """
             {
               "type": "object",
@@ -99,6 +101,16 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                 "argStyle": {"type": "string", "enum": ["separate", "equals"], "description": "separate means --key value; equals means --key=value."}
               },
               "required": ["skillId", "command"]
+            }
+            """;
+    private static final String FIND_SKILL_ASSET_INPUT_SCHEMA = """
+            {
+              "type": "object",
+              "description": "Find one static asset from currently active skills by assetId, filename, or relativePath.",
+              "properties": {
+                "query": {"type": "string", "description": "assetId, filename, or relativePath to find."}
+              },
+              "required": ["query"]
             }
             """;
 
@@ -121,6 +133,9 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
 
     @Value("${skill.sandbox.powershell-command:powershell}")
     private String powershellCommand;
+
+    @Value("${skill.asset.max-read-bytes:65536}")
+    private long maxAssetReadBytes;
 
     @Override
     public List<SkillScript> findScriptsForSkills(List<Skill> skills) {
@@ -153,6 +168,20 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                 .collect(Collectors.groupingBy(SkillAsset::getSkillId));
 
         List<ToolCallback> callbacks = new ArrayList<>();
+        if (!skillById.isEmpty() && !assets.isEmpty()) {
+            callbacks.add(FunctionToolCallback
+                    .builder(FIND_SKILL_ASSET_TOOL_NAME, (Map<String, Object> args) ->
+                            findSkillAsset(assets, args))
+                    .description("""
+                            Find full content or metadata for one static asset from active skills.
+                            Use this only when the lightweight asset index is insufficient.
+                            Query by assetId, filename, or relativePath. For script arguments, prefer returned argumentValue=asset://assetId.
+                            """)
+                    .inputType(new ParameterizedTypeReference<Map<String, Object>>() {
+                    })
+                    .inputSchema(FIND_SKILL_ASSET_INPUT_SCHEMA)
+                    .build());
+        }
         boolean hasCliOnlyScript = scripts.stream().anyMatch(this::isCliOnlyScript);
         if (!skillById.isEmpty() && hasCliOnlyScript) {
             callbacks.add(FunctionToolCallback
@@ -229,14 +258,11 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
             }
         }
         if (assets != null && !assets.isEmpty()) {
-            builder.append("Skill static assets, not indexed by RAG, but available as references for active skills:\n");
-            for (SkillAsset asset : assets) {
-                builder.append("- assetId=").append(asset.getId())
-                        .append(", skillId=").append(asset.getSkillId())
-                        .append(", filename=").append(asset.getFilename())
+            builder.append("Skill static assets available to active skill scripts. Lightweight index only; use find_skill_asset by filename/relativePath when full content is needed. Use asset://assetId or relativePath as script arguments when a tool needs a template/static file; do not search RAG for these files:\n");
+            for (SkillAsset asset : distinctAssets(assets)) {
+                builder.append("- filename=").append(asset.getFilename())
                         .append(", relativePath=").append(asset.getRelativePath())
-                        .append(", contentType=").append(asset.getContentType())
-                        .append(", preview=").append(trim(asset.getContentPreview(), 180))
+                        .append(", argumentValue=").append("asset://").append(asset.getId())
                         .append('\n');
             }
         }
@@ -280,6 +306,75 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
         return new FileSystemResource(output);
     }
 
+    private ToolResult<Map<String, Object>> findSkillAsset(List<SkillAsset> assets, Map<String, Object> args) {
+        assets = distinctAssets(assets);
+        String query = stringValue(args == null ? null : args.get("query"));
+        if (!StringUtils.hasText(query)) {
+            return ToolResult.failure(
+                    "Missing asset query.",
+                    true,
+                    "Call find_skill_asset with query set to an assetId, filename, or relativePath from the active skill runtime resources."
+            );
+        }
+        List<SkillAsset> candidates = matchAssets(assets, query);
+        if (candidates.isEmpty()) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("query", query);
+            result.put("availableAssets", assetIndex(assets));
+            return ToolResult.<Map<String, Object>>builder()
+                    .success(false)
+                    .result(result)
+                    .errorMessage("No active skill asset matched query: " + query)
+                    .retryable(true)
+                    .retryTimes(0)
+                    .maxRetryTimes(ToolResult.DEFAULT_MAX_RETRY_TIMES)
+                    .retryExhausted(false)
+                    .llmAdvice("Pick one filename, relativePath, or asset://assetId from availableAssets and call find_skill_asset again.")
+                    .build();
+        }
+        if (candidates.size() > 1) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("query", query);
+            result.put("matches", assetIndex(candidates));
+            result.put("message", "Multiple assets matched. Use a more specific filename, relativePath, or asset://assetId.");
+            return ToolResult.success(result, "Multiple active skill assets matched; returned a lightweight disambiguation list.");
+        }
+        SkillAsset asset = candidates.get(0);
+        Map<String, Object> result = assetSummary(asset);
+        Path file = Path.of(asset.getFilePath()).toAbsolutePath().normalize();
+        if (!Files.isRegularFile(file)) {
+            return ToolResult.failure(
+                    "Matched asset file does not exist: " + asset.getRelativePath(),
+                    false,
+                    "Do not use this missing asset. Select another active asset or explain that the skill asset is unavailable."
+            );
+        }
+        long maxBytes = Math.max(0, maxAssetReadBytes);
+        long size = safeSize(file);
+        result.put("readLimitBytes", maxBytes);
+        if (!isReadableTextAsset(asset, file)) {
+            result.put("contentAvailable", false);
+            result.put("message", "Binary asset matched. Use argumentValue as a script argument; full text content is not returned.");
+            return ToolResult.success(result, "Matched a binary/static asset and returned metadata plus argumentValue.");
+        }
+        if (maxBytes > 0 && size > maxBytes) {
+            result.put("contentAvailable", false);
+            result.put("message", "Text asset matched but is larger than readLimitBytes. Use argumentValue as a script argument instead of loading full content.");
+            return ToolResult.success(result, "Matched a large text asset and returned metadata plus argumentValue.");
+        }
+        try {
+            result.put("contentAvailable", true);
+            result.put("content", Files.readString(file, StandardCharsets.UTF_8));
+            return ToolResult.success(result, "Matched active skill asset and returned full UTF-8 content.");
+        } catch (IOException e) {
+            return ToolResult.failure(
+                    "Failed to read matched asset: " + e.getMessage(),
+                    true,
+                    "Retry with another asset query or use argumentValue directly as a script argument."
+            );
+        }
+    }
+
     private ToolResult<SkillScriptExecutionResult> executeScript(
             Skill skill,
             SkillScript script,
@@ -319,6 +414,7 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                     scriptWorkingDir,
                     scriptPath,
                     outputDir,
+                    assets,
                     nullToEmpty(args)
             );
             List<String> missingArgs = missingRequiredArgs(runtimeConfig.requiredArgs(), normalizedArgs);
@@ -396,10 +492,12 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
             Path skillRoot = Path.of(skill.getRootPath()).toAbsolutePath().normalize();
             Path workingDirectory = resolveCliWorkingDirectory(skillRoot, stringValue(args.get("workingDirectory")));
             List<String> safeCommand = validateAndNormalizeCliCommand(skillRoot, workingDirectory, command);
+            List<SkillAsset> assets = assetsBySkillId.getOrDefault(skill.getId(), List.of());
             Map<String, Object> cliArgs = resolveArtifactArgs(
                     skill.getId(),
                     skillRoot,
                     workingDirectory,
+                    assets,
                     mapValue(args.get("args"))
             );
             String argStyle = normalizeArgStyle(stringValue(args.get("argStyle")));
@@ -411,7 +509,6 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
             }
             Files.createDirectories(outputDir);
 
-            List<SkillAsset> assets = assetsBySkillId.getOrDefault(skill.getId(), List.of());
             ExecutionAttempt attempt = executeWithArgStyleFallback(
                     skillRoot,
                     workingDirectory,
@@ -712,9 +809,10 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                                                     Path scriptWorkingDir,
                                                     Path scriptPath,
                                                     Path outputDir,
+                                                    List<SkillAsset> assets,
                                                     Map<String, Object> args)
             throws IOException {
-        Map<String, Object> normalized = resolveArtifactArgs(skillId, skillRoot, scriptWorkingDir, args);
+        Map<String, Object> normalized = resolveArtifactArgs(skillId, skillRoot, scriptWorkingDir, assets, args);
         if (scriptDeclaresOutputOption(scriptPath) && !normalized.containsKey("output")) {
             normalized.put("output", outputDir.resolve(defaultOutputFilename(scriptPath)).toString());
         }
@@ -746,17 +844,18 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
     private Map<String, Object> resolveArtifactArgs(String currentSkillId,
                                                     Path skillRoot,
                                                     Path workingDirectory,
+                                                    List<SkillAsset> assets,
                                                     Map<String, Object> args) {
         Map<String, Object> resolved = new LinkedHashMap<>();
         if (args == null || args.isEmpty()) {
             return resolved;
         }
         for (Map.Entry<String, Object> entry : args.entrySet()) {
-            String key = entry.getKey();
-            Object value = resolveArtifactValue(currentSkillId, skillRoot, workingDirectory, entry.getValue());
+            String key = normalizeArgKey(entry.getKey());
+            Object value = resolveArtifactValue(currentSkillId, skillRoot, workingDirectory, assets, entry.getValue());
             if (StringUtils.hasText(key) && key.endsWith("ArtifactId") && value instanceof String text) {
                 String baseKey = key.substring(0, key.length() - "ArtifactId".length());
-                if (StringUtils.hasText(baseKey) && !args.containsKey(baseKey)) {
+                if (StringUtils.hasText(baseKey) && !containsNormalizedKey(args, baseKey)) {
                     resolved.put(baseKey, text);
                 }
             }
@@ -765,29 +864,33 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
         return resolved;
     }
 
-    private Object resolveArtifactValue(String currentSkillId, Path skillRoot, Path workingDirectory, Object value) {
+    private Object resolveArtifactValue(String currentSkillId,
+                                        Path skillRoot,
+                                        Path workingDirectory,
+                                        List<SkillAsset> assets,
+                                        Object value) {
         if (value instanceof String text) {
-            String resolved = resolveArtifactReference(currentSkillId, skillRoot, workingDirectory, text);
+            String resolved = resolveArtifactReference(currentSkillId, skillRoot, workingDirectory, assets, text);
             return StringUtils.hasText(resolved) ? resolved : value;
         }
         if (value instanceof List<?> list) {
             return list.stream()
-                    .map(item -> resolveArtifactValue(currentSkillId, skillRoot, workingDirectory, item))
+                    .map(item -> resolveArtifactValue(currentSkillId, skillRoot, workingDirectory, assets, item))
                     .toList();
         }
         if (value instanceof Map<?, ?> raw) {
-            Object artifactId = raw.get("artifactId");
+            Object artifactId = firstPresent(raw, "artifactId", "assetId", "relativePath");
             if (artifactId instanceof String text) {
-                String resolved = resolveArtifactReference(currentSkillId, skillRoot, workingDirectory, text);
+                String resolved = resolveArtifactReference(currentSkillId, skillRoot, workingDirectory, assets, text);
                 if (StringUtils.hasText(resolved)) {
                     return resolved;
                 }
             }
             Map<String, Object> nested = new LinkedHashMap<>();
             for (Map.Entry<?, ?> item : raw.entrySet()) {
-                String key = stringValue(item.getKey());
+                String key = normalizeArgKey(stringValue(item.getKey()));
                 if (StringUtils.hasText(key)) {
-                    nested.put(key, resolveArtifactValue(currentSkillId, skillRoot, workingDirectory, item.getValue()));
+                    nested.put(key, resolveArtifactValue(currentSkillId, skillRoot, workingDirectory, assets, item.getValue()));
                 }
             }
             return nested;
@@ -795,11 +898,19 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
         return value;
     }
 
-    private String resolveArtifactReference(String currentSkillId, Path skillRoot, Path workingDirectory, String reference) {
+    private String resolveArtifactReference(String currentSkillId,
+                                            Path skillRoot,
+                                            Path workingDirectory,
+                                            List<SkillAsset> assets,
+                                            String reference) {
         if (!StringUtils.hasText(reference)) {
             return "";
         }
         String text = reference.trim();
+        String assetPath = resolveAssetReference(skillRoot, assets, text);
+        if (StringUtils.hasText(assetPath)) {
+            return assetPath;
+        }
         if (text.startsWith("artifact://")) {
             return resolveArtifactUri(currentSkillId, skillRoot, text.substring("artifact://".length()));
         }
@@ -813,13 +924,37 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
             return resolveSkillRelativeArtifact(skillRoot, text);
         }
         if (looksLikePathToken(text)) {
-            Path path = Path.of(text);
-            if (!path.isAbsolute()) {
-                path = workingDirectory.resolve(path);
+            for (Path base : List.of(workingDirectory, skillRoot)) {
+                Path path = Path.of(text);
+                if (!path.isAbsolute()) {
+                    path = base.resolve(path);
+                }
+                path = path.toAbsolutePath().normalize();
+                if (path.startsWith(skillRoot) && Files.isRegularFile(path)) {
+                    return path.toString();
+                }
             }
-            path = path.toAbsolutePath().normalize();
-            if (path.startsWith(skillRoot) && Files.isRegularFile(path)) {
-                return path.toString();
+        }
+        return "";
+    }
+
+    private String resolveAssetReference(Path skillRoot, List<SkillAsset> assets, String reference) {
+        if (assets == null || assets.isEmpty() || !StringUtils.hasText(reference)) {
+            return "";
+        }
+        String text = reference.trim();
+        if (text.startsWith("asset://")) {
+            text = text.substring("asset://".length());
+        }
+        String normalized = text.replace("\\", "/");
+        for (SkillAsset asset : assets) {
+            if (text.equals(asset.getId())
+                    || normalized.equals(asset.getRelativePath())
+                    || text.equals(asset.getFilename())) {
+                Path path = Path.of(asset.getFilePath()).toAbsolutePath().normalize();
+                if (path.startsWith(skillRoot) && Files.isRegularFile(path)) {
+                    return path.toString();
+                }
             }
         }
         return "";
@@ -890,13 +1025,13 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                 If it creates files in SKILL_OUTPUT_DIR, download URLs and internal artifactId values will be returned.
                 Tool result protocol: check result.outputMode. DIRECT_OUTPUT means answer directly from stdout. DOWNLOAD_OUTPUT means summarize stdout and provide returned downloadUrl values.
                 For script chaining, pass the previous file's artifactId or relativePath as the next script's input argument; do not pass downloadUrl as a file path.
-                Available static assets: %s
+                For static templates/assets, pass asset://assetId or the listed relativePath as the script argument; the backend resolves it to a local file path.
+                Static assets are listed once in Activated skill runtime resources. Use find_skill_asset when exact asset content is needed.
                 """.formatted(
                 skill.getName(),
-                StringUtils.hasText(script.getDescription()) ? script.getDescription() : script.getName(),
-                assets.stream()
-                        .map(asset -> asset.getFilename() + "(" + asset.getRelativePath() + ")")
-                        .collect(Collectors.joining(", "))
+                StringUtils.hasText(script.getDescription())
+                        ? script.getDescription()
+                        : script.getName()
         );
     }
 
@@ -914,6 +1049,137 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                 Example: {"skillId":"...","command":["python","-m","my_pkg.cli"],"args":{"year":2000,"gender":"male"}}
                 Example: {"skillId":"...","command":["your-cli","subcommand"],"workingDirectory":"scripts","argStyle":"equals","args":{"year":2000}}
                 """.formatted(skills);
+    }
+
+    private String formatAssetsForToolDescription(List<SkillAsset> assets) {
+        if (assets == null || assets.isEmpty()) {
+            return "[]";
+        }
+        return distinctAssets(assets).stream()
+                .map(asset -> "%s(relativePath=%s, argumentValue=asset://%s)".formatted(
+                        asset.getFilename(),
+                        asset.getRelativePath(),
+                        asset.getId()
+                ))
+                .collect(Collectors.joining(", "));
+    }
+
+    private List<SkillAsset> distinctAssets(List<SkillAsset> assets) {
+        if (assets == null || assets.isEmpty()) {
+            return List.of();
+        }
+        Map<String, SkillAsset> unique = new LinkedHashMap<>();
+        for (SkillAsset asset : assets) {
+            if (asset == null) {
+                continue;
+            }
+            String key = assetDedupKey(asset);
+            unique.putIfAbsent(key, asset);
+        }
+        return new ArrayList<>(unique.values());
+    }
+
+    private String assetDedupKey(SkillAsset asset) {
+        String relativePath = normalizeRelativePath(asset.getRelativePath());
+        if (StringUtils.hasText(relativePath)) {
+            return asset.getSkillId() + ":" + relativePath.toLowerCase(Locale.ROOT);
+        }
+        String filename = asset.getFilename();
+        if (StringUtils.hasText(filename)) {
+            return asset.getSkillId() + ":" + filename.toLowerCase(Locale.ROOT);
+        }
+        return asset.getId();
+    }
+
+    private String normalizeRelativePath(String value) {
+        return value == null ? "" : value.replace("\\", "/").replaceAll("^/+", "");
+    }
+
+    private List<SkillAsset> matchAssets(List<SkillAsset> assets, String query) {
+        if (assets == null || assets.isEmpty() || !StringUtils.hasText(query)) {
+            return List.of();
+        }
+        String raw = query.trim();
+        String normalized = raw.startsWith("asset://") ? raw.substring("asset://".length()) : raw;
+        String pathNormalized = normalized.replace("\\", "/");
+        List<SkillAsset> exact = assets.stream()
+                .filter(asset -> normalized.equals(asset.getId())
+                        || pathNormalized.equals(asset.getRelativePath())
+                        || normalized.equals(asset.getFilename()))
+                .toList();
+        if (!exact.isEmpty()) {
+            return exact;
+        }
+        String lowered = pathNormalized.toLowerCase(Locale.ROOT);
+        return assets.stream()
+                .filter(asset -> containsIgnoreCase(asset.getFilename(), lowered)
+                        || containsIgnoreCase(asset.getRelativePath(), lowered))
+                .toList();
+    }
+
+    private boolean containsIgnoreCase(String value, String loweredQuery) {
+        return StringUtils.hasText(value)
+                && StringUtils.hasText(loweredQuery)
+                && value.toLowerCase(Locale.ROOT).contains(loweredQuery);
+    }
+
+    private List<Map<String, Object>> assetIndex(List<SkillAsset> assets) {
+        if (assets == null || assets.isEmpty()) {
+            return List.of();
+        }
+        return assets.stream()
+                .map(this::assetSummary)
+                .toList();
+    }
+
+    private Map<String, Object> assetSummary(SkillAsset asset) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("assetId", asset.getId());
+        item.put("filename", asset.getFilename());
+        item.put("relativePath", asset.getRelativePath());
+        item.put("argumentValue", "asset://" + asset.getId());
+        item.put("contentType", asset.getContentType());
+        item.put("size", asset.getSize());
+        return item;
+    }
+
+    private boolean isReadableTextAsset(SkillAsset asset, Path file) {
+        String contentType = asset.getContentType();
+        if (StringUtils.hasText(contentType)) {
+            String lowered = contentType.toLowerCase(Locale.ROOT);
+            if (lowered.startsWith("text/")
+                    || lowered.contains("json")
+                    || lowered.contains("xml")
+                    || lowered.contains("javascript")
+                    || lowered.contains("typescript")
+                    || lowered.contains("html")
+                    || lowered.contains("css")
+                    || lowered.contains("yaml")
+                    || lowered.contains("markdown")) {
+                return true;
+            }
+        }
+        String filename = file.getFileName() == null ? "" : file.getFileName().toString().toLowerCase(Locale.ROOT);
+        return filename.endsWith(".txt")
+                || filename.endsWith(".md")
+                || filename.endsWith(".json")
+                || filename.endsWith(".yaml")
+                || filename.endsWith(".yml")
+                || filename.endsWith(".html")
+                || filename.endsWith(".htm")
+                || filename.endsWith(".css")
+                || filename.endsWith(".js")
+                || filename.endsWith(".ts")
+                || filename.endsWith(".csv")
+                || filename.endsWith(".xml");
+    }
+
+    private long safeSize(Path file) {
+        try {
+            return Files.size(file);
+        } catch (IOException e) {
+            return -1;
+        }
     }
 
     private List<String> cliCommandForPrompt(SkillScript script, ScriptRuntimeConfig runtimeConfig) {
@@ -1347,11 +1613,41 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
         return value == null ? "" : value.toString().trim();
     }
 
+    private String normalizeArgKey(String key) {
+        if (key == null) {
+            return "";
+        }
+        return key.trim().replaceFirst("^-+", "");
+    }
+
+    private boolean containsNormalizedKey(Map<String, Object> args, String expectedKey) {
+        if (args == null || !StringUtils.hasText(expectedKey)) {
+            return false;
+        }
+        return args.keySet().stream().map(this::normalizeArgKey).anyMatch(expectedKey::equals);
+    }
+
+    private Object firstPresent(Map<?, ?> raw, String... keys) {
+        if (raw == null || keys == null) {
+            return null;
+        }
+        for (String key : keys) {
+            if (raw.containsKey(key)) {
+                return raw.get(key);
+            }
+            String dashed = "--" + key;
+            if (raw.containsKey(dashed)) {
+                return raw.get(dashed);
+            }
+        }
+        return null;
+    }
+
     private Map<String, Object> mapValue(Object value) {
         if (value instanceof Map<?, ?> raw) {
             Map<String, Object> result = new LinkedHashMap<>();
             for (Map.Entry<?, ?> entry : raw.entrySet()) {
-                String key = stringValue(entry.getKey());
+                String key = normalizeArgKey(stringValue(entry.getKey()));
                 if (StringUtils.hasText(key)) {
                     result.put(key, entry.getValue());
                 }
@@ -1382,7 +1678,7 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
         List<String> cliArgs = new ArrayList<>();
         boolean equalsStyle = "equals".equalsIgnoreCase(style);
         for (Map.Entry<String, Object> entry : args.entrySet()) {
-            String key = entry.getKey();
+            String key = normalizeArgKey(entry.getKey());
             Object value = entry.getValue();
             if (!StringUtils.hasText(key) || key.startsWith("_") || isReservedCliArgKey(key) || value == null) {
                 continue;
