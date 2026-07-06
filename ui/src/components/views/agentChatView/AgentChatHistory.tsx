@@ -129,10 +129,31 @@ const AgentChatHistory: React.FC<AgentChatHistoryProps> = ({
   const prevMessagesLengthRef = useRef(messages.length);
   const loadMoreInFlightRef = useRef(false);
 
+  const toApiDownloadUrl = useCallback((url: string) => {
+    const apiBase = BASE_URL.replace(/\/$/, "");
+    if (url.startsWith("artifact://")) {
+      const payload = url.substring("artifact://".length);
+      const firstSlash = payload.indexOf("/");
+      const secondSlash = firstSlash >= 0 ? payload.indexOf("/", firstSlash + 1) : -1;
+      if (firstSlash < 0 || secondSlash < 0) {
+        return url;
+      }
+      const skillId = payload.substring(0, firstSlash);
+      const runId = payload.substring(firstSlash + 1, secondSlash);
+      const relativeFile = payload.substring(secondSlash + 1);
+      return `${apiBase}/skills/${skillId}/script-runs/${runId}/download?path=${encodeURIComponent(relativeFile)}`;
+    }
+    if (url.startsWith("/api/")) {
+      return `${apiBase}${url.substring("/api".length)}`;
+    }
+    if (url.startsWith("/skills/")) {
+      return `${apiBase}${url}`;
+    }
+    return url;
+  }, []);
+
   const downloadWithAuth = useCallback(async (url: string) => {
-    const normalizedUrl = url.startsWith("/api/")
-      ? `${BASE_URL}${url.substring("/api".length)}`
-      : url;
+    const normalizedUrl = toApiDownloadUrl(url);
     const response = await fetch(normalizedUrl, {
       headers: {
         ...getAuthHeaders(),
@@ -154,14 +175,14 @@ const AgentChatHistory: React.FC<AgentChatHistoryProps> = ({
     anchor.click();
     anchor.remove();
     URL.revokeObjectURL(objectUrl);
-  }, []);
+  }, [toApiDownloadUrl]);
 
   const handleContentClick = useCallback(
     async (event: React.MouseEvent<HTMLDivElement>) => {
       const target = event.target as HTMLElement | null;
       const anchor = target?.closest("a");
       const href = anchor?.getAttribute("href");
-      if (!href || !href.includes("/api/skills/")) {
+      if (!href || (!href.includes("/api/skills/") && !href.startsWith("artifact://"))) {
         return;
       }
       event.preventDefault();

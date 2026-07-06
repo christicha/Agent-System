@@ -1410,12 +1410,17 @@ public class SkillScriptRuntimeServiceImpl implements SkillScriptRuntimeService 
                     .filename(filename)
                     .artifactId("artifact://" + skillId + "/" + runId + "/" + relativeOutputPath)
                     .relativePath(relativePath)
-                    .downloadUrl("/api/skills/" + skillId + "/script-runs/" + runId + "/files/" + filename)
+                    .downloadUrl("/api/skills/" + skillId + "/script-runs/" + runId
+                            + "/download?path=" + urlEncode(relativeOutputPath))
                     .size(Files.size(path))
                     .build();
         } catch (Exception e) {
             return null;
         }
+    }
+
+    private String urlEncode(String value) {
+        return java.net.URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     private CompletableFuture<String> readAsync(InputStream inputStream) {

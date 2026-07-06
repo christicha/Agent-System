@@ -61,4 +61,15 @@ public class SkillController {
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
                 .body(resource);
     }
+
+    @GetMapping("/skills/{skillId}/script-runs/{runId}/download")
+    public ResponseEntity<Resource> downloadScriptOutputByPath(@PathVariable String skillId,
+                                                               @PathVariable String runId,
+                                                               @RequestParam("path") String path) {
+        Resource resource = skillScriptRuntimeService.loadScriptOutput(skillId, runId, path);
+        String filename = path.contains("/") ? path.substring(path.lastIndexOf('/') + 1) : path;
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .body(resource);
+    }
 }
